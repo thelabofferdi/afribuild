@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+.next/
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Zip archives
+*.zip
+
+# Trash
+trash/
+
+# Migration temp
+.migration-temp-*/
+.migration-backup-*/
+
+# OS
+.DS_Store
