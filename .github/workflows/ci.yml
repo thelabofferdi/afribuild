@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare backend env for docker compose
+        working-directory: backend
+        run: |
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+
+      - name: Migration sanity check (Docker)
+        working-directory: backend
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY || 'dummy' }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY || 'ci-test-secret' }}
+        run: |
+          docker compose build api
+          docker compose up -d db redis minio
+          docker compose run --rm api sh -lc "pip install --no-cache-dir -e .[dev] && alembic upgrade head && alembic downgrade -1 && alembic upgrade head"
+
+      - name: Docker-first backend verification (full)
+        working-directory: backend
+        env:
+          PROFILE: full
+          AI_API_KEY: ${{ secrets.AI_API_KEY || 'dummy' }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY || 'ci-test-secret' }}
+          PERF_PROBE_ENABLED: "0"
+        run: |
+          mkdir -p .artifacts/verify
+          bash scripts/verify_backend.sh | tee .artifacts/verify/verify.log
+
+      - name: Upload verify artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-verify-artifacts
+          path: backend/.artifacts/verify/
+          if-no-files-found: ignore
+
+      - name: Docker cleanup
+        if: always()
+        working-directory: backend
+        run: docker compose down -v --remove-orphans
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t afribuild-backend:${{ github.sha }} backend/
+
+      - name: Push to registry
+        run: echo "Push step — configure registry credentials in repo secrets"

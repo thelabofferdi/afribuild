@@ -1,0 +1,477 @@
+================================================================================
+AFRIBUILD — PROMPT DÉVELOPPEUR MOBILE
+Mise à jour backend — À lire entièrement avant toute modification
+================================================================================
+
+CONTEXTE DU PROJET
+------------------
+Application mobile AfiBuild — plateforme de mobilité et cartographie contributive
+pour le Bénin. Le backend est une API FastAPI (Python).
+
+URL dev  : http://localhost:8000
+Toutes les réponses suivent cette enveloppe JSON :
+
+  {
+    "data": { ... },
+    "meta": {},
+    "error": null,
+    "request_id": "uuid"
+  }
+
+En cas d'erreur : "data" est null, "error" contient
+  {"code": "ERROR_CODE", "message": "..."}
+
+Ajouter sur chaque requête protégée : Authorization: Bearer <access_token>
+
+
+================================================================================
+PARTIE 1 — AUTHENTIFICATION COMPLÈTE (NOUVEAU SYSTÈME)
+================================================================================
+
+L'ancien système Clerk est RETIRÉ. Supprimer toutes les variables d'env Clerk :
+  CLERK_ISSUER, CLERK_JWKS_URL, CLERK_AUDIENCE, CLERK_WEBHOOK_SECRET
+
+Tout passe désormais par l'API backend directement. 3 flux à implémenter.
+
+------------------------------------------------------------------------
+FLUX 1 — INSCRIPTION + VÉRIFICATION EMAIL
+------------------------------------------------------------------------
+
+  Écran 1 : Saisie email + mot de passe + consent
+      |
+      v
+  POST /v1/auth/register
+      |
+      v  (succès 201)
+  Écran 2 : "Entrez le code reçu par email"
+      |
+      v  (déclencher automatiquement à l'arrivée sur cet écran)
+  POST /v1/auth/otp/send
+      |
+      v  (quand l'utilisateur soumet le code)
+  POST /v1/auth/otp/verify
+      |
+      v  (succès)
+  Stocker access_token → naviguer vers l'app
+
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+POST /v1/auth/register
+
+  Request :
+    { "email": "user@example.com", "password": "motdepasse123", "consent": true }
+    OU par téléphone :
+    { "phone": "+22961000000", "password": "motdepasse123", "consent": true }
+
+  Response 201 :
+    {
+      "data": {
+        "id": "uuid",
+        "email": "user@example.com",
+        "phone": null,
+        "role": "user",
+        "trust_score": 0.5,
+        "email_verified": false,
+        "phone_verified": false
+      }
+    }
+
+  Erreurs possibles :
+    409 CONFLICT          — email ou téléphone déjà utilisé
+    422 VALIDATION_ERROR  — mot de passe < 8 chars, format email invalide, consent=false
+
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+POST /v1/auth/otp/send
+
+  Request :
+    { "email": "user@example.com", "otp_type": "email_verify" }
+    OU
+    { "phone": "+22961000000", "otp_type": "phone_verify" }
+
+  Response 200 :
+    { "data": { "sent": true, "channel": "email", "cooldown_remaining": 0 } }
+
+  Si resend trop rapide (moins de 60 secondes) :
+    { "data": { "sent": false, "channel": "email", "cooldown_remaining": 45 } }
+    → Afficher "Renvoyez dans 45 secondes"
+
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+POST /v1/auth/otp/verify
+
+  Request :
+    { "email": "user@example.com", "code": "123456", "otp_type": "email_verify" }
+
+  Response 200 (code valide) :
+    {
+      "data": {
+        "verified": true,
+        "otp_type": "email_verify",
+        "access_token": "eyJ...",
+        "user": { "id": "uuid", "email": "...", "email_verified": true, ... }
+      }
+    }
+  → Stocker access_token immédiatement
+
+  Erreurs possibles :
+    401 UNAUTHORIZED  — code invalide ou expiré (10 minutes)
+    429 RATE_LIMITED  — 5 tentatives épuisées, demander un renvoi via /otp/send
+
+------------------------------------------------------------------------
+FLUX 2 — CONNEXION CLASSIQUE (email/phone + mot de passe)
+------------------------------------------------------------------------
+
+POST /v1/auth/login
+
+  Request :
+    { "email": "user@example.com", "password": "motdepasse123" }
+
+  Response 200 :
+    {
+      "data": {
+        "access_token": "eyJ...",
+        "refresh_token": "eyJ...",
+        "token_type": "bearer",
+        "expires_in": 1800
+      }
+    }
+
+  Erreurs possibles :
+    401 UNAUTHORIZED  — identifiants incorrects
+    429 RATE_LIMITED  — compte bloqué après 5 tentatives (15 min)
+
+GESTION DES TOKENS :
+  - Stocker access_token et refresh_token en stockage sécurisé
+    (Keychain iOS / Keystore Android)
+  - Quand une requête retourne 401, appeler POST /v1/auth/refresh puis retenter
+
+POST /v1/auth/refresh
+
+  Request :  { "refresh_token": "eyJ..." }
+  Response 200 :
+    { "data": { "access_token": "eyJ...", "refresh_token": "eyJ...", "expires_in": 1800 } }
+
+------------------------------------------------------------------------
+FLUX 3 — MOT DE PASSE OUBLIÉ
+------------------------------------------------------------------------
+
+  Écran : Saisie email
+      |
+      v
+  POST /v1/auth/otp/send  (otp_type: "password_reset")
+      |
+      v
+  Écran : Saisie code reçu + nouveau mot de passe
+      |
+      v
+  POST /v1/auth/password-reset
+      |
+      v  (succès)
+  Retourner à l'écran de connexion
+
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+POST /v1/auth/otp/send  (mot de passe oublié)
+
+  Request :
+    { "email": "user@example.com", "otp_type": "password_reset" }
+
+  Note : si l'email n'existe pas, la réponse est identique (sécurité anti-énumération)
+
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+POST /v1/auth/password-reset
+
+  Request :
+    { "email": "user@example.com", "code": "123456", "new_password": "nouveaumotdepasse" }
+
+  Response 200 :
+    { "data": { "reset": true, "message": "Mot de passe mis à jour avec succès" } }
+
+  Erreurs possibles :
+    401 UNAUTHORIZED  — code invalide ou expiré
+    429 RATE_LIMITED  — trop de tentatives
+
+------------------------------------------------------------------------
+PROFIL UTILISATEUR
+------------------------------------------------------------------------
+
+GET /v1/auth/me  (Bearer requis)
+
+  Response 200 :
+    {
+      "data": {
+        "id": "uuid",
+        "email": "user@example.com",
+        "phone": null,
+        "role": "user",
+        "trust_score": 0.5,
+        "email_verified": true,    ← NOUVEAU champ
+        "phone_verified": false    ← NOUVEAU champ
+      }
+    }
+
+
+================================================================================
+PARTIE 2 — NAVIGATION (MISES À JOUR IMPORTANTES)
+================================================================================
+
+------------------------------------------------------------------------
+DÉMARRER UNE SESSION
+------------------------------------------------------------------------
+
+POST /v1/navigation/sessions  (Bearer requis)
+Body maintenant validé strictement — 422 si origin ou destination manquant.
+
+  Request :
+    {
+      "origin":      { "lat": 6.3703, "lng": 2.3912 },
+      "destination": { "lat": 6.3756, "lng": 2.4322 },
+      "mode": "voiture",     // "voiture" | "moto" | "pieton"
+      "route_options": null,
+      "trip_id": null
+    }
+
+------------------------------------------------------------------------
+MISE À JOUR DE POSITION
+------------------------------------------------------------------------
+
+POST /v1/navigation/sessions/{id}/position  (Bearer requis)
+Body maintenant validé strictement.
+
+  Request :
+    {
+      "lat": 6.372,
+      "lng": 2.395,
+      "speed_kph": 35.0,    // recommandé pour ETA précis
+      "heading_deg": 270.0  // optionnel
+    }
+
+  Nouveaux champs dans la réponse :
+    {
+      "data": {
+        "last_eta_sec": 320,
+        "guidance": {
+          "active_instruction_index": 2,
+          "distance_to_next_maneuver_m": 145.3,
+
+          "remaining_geometry": [[2.39, 6.37], [2.40, 6.38], ...],
+          // NOUVEAU — portion de route depuis la position courante.
+          // Utiliser pour rendre uniquement la ligne restante sur la carte.
+
+          "next_instruction": {
+            "cumulative_distance_m": 450.0,
+            // NOUVEAU — distance totale parcourue depuis le départ
+
+            "instruction_text": "Tournez à gauche au niveau de la Pharmacie Centrale",
+            "landmark": {
+              "name": "Pharmacie Centrale",
+              "side": "left",
+              // NOUVEAU — plus de "unknown", maintenant "left"|"right"|"ahead"
+              "distance_m": 32.4
+            }
+          },
+          "should_announce": true,
+          "off_route_distance_m": null
+        }
+      }
+    }
+
+AUTO-REROUTE AUTOMATIQUE :
+  Quand l'utilisateur s'écarte de plus de 150m, le serveur recalcule
+  automatiquement l'itinéraire. Ne plus appeler /reroute manuellement.
+  La réponse de /position contiendra déjà le nouvel itinéraire avec status "active".
+
+ETA AMÉLIORÉ :
+  L'ETA est maintenant calculé depuis la distance réelle restante divisée par
+  la vitesse fournie dans speed_kph. Toujours envoyer speed_kph pour un ETA précis.
+
+
+================================================================================
+PARTIE 3 — NOUVELLES FONCTIONNALITÉS
+================================================================================
+
+------------------------------------------------------------------------
+SIGNALEMENT EXPRESS (1 tap)
+------------------------------------------------------------------------
+
+POST /v1/contributions/express-report  (Bearer requis, 30/minute)
+
+  Request minimale — juste la position :
+    { "lat": 6.37, "lng": 2.43 }
+
+  Avec note vocale :
+    { "lat": 6.37, "lng": 2.43, "audio_url": "https://...", "lang": "fon" }
+
+  Avec photo :
+    { "lat": 6.37, "lng": 2.43, "photo_url": "https://..." }
+
+  Response 201 :
+    { "data": { "id": "uuid", "status": "auto_screened", "category": "incident", ... } }
+
+  L'app remplit automatiquement le titre et la catégorie depuis l'audio/photo.
+  Pas de formulaire requis.
+
+------------------------------------------------------------------------
+ZONES CARTOGRAPHIQUES (suggestion IA)
+------------------------------------------------------------------------
+
+POST /v1/map/zones?suggest=true  (Bearer requis)
+
+  Avec suggest=true et sans title → le serveur propose un nom depuis les POIs voisins :
+    { "lat": 6.37, "lng": 2.43, "radius_m": 200, "category": "zone" }
+
+  Avec suggest=false (comportement habituel) → title requis :
+    { "title": "Marché Central", "lat": 6.37, "lng": 2.43, "radius_m": 200 }
+
+------------------------------------------------------------------------
+PRÉDICTION TRAFIC LLM
+------------------------------------------------------------------------
+
+POST /v1/predict/traffic/llm  (10/minute)
+
+  Request :
+    {
+      "origin":      { "lat": 6.37, "lng": 2.39 },
+      "destination": { "lat": 6.38, "lng": 2.41 },
+      "mode": "voiture"
+    }
+
+  Response 200 :
+    {
+      "data": {
+        "llm_prediction": {
+          "predicted_duration_s": 420,
+          "traffic_level": "medium",
+          "confidence": 0.78,
+          "reasoning": "Heure de pointe, trafic dense vers Dantokpa.",
+          "provider_status": "ok"
+        },
+        "heuristic_prediction": {
+          "predicted_duration_s": 390,
+          "traffic_level": "medium"
+        },
+        "recommended": "llm",
+        "weather": { "rain_mm_1h": 0.0, "condition": "Clear" }
+      }
+    }
+
+------------------------------------------------------------------------
+NAVIGATION VOCALE FON / FRANÇAIS
+------------------------------------------------------------------------
+
+POST /v1/ai/navigation/voice-command  (Bearer requis, 20/minute)
+
+  Request :
+    { "audio_url": "https://...", "lang": "fon", "session_id": "uuid-optionnel" }
+
+  Response 200 :
+    {
+      "data": {
+        "transcript": "Emmène-moi au marché Dantokpa",
+        "intent": "start_route",
+        "action_taken": "start_route_suggested",
+        "response_text": "Pour naviguer vers Dantokpa, utilisez le bouton de démarrage.",
+        "audio_base64": "base64...",
+        "lang": "fon",
+        "provider_status": "ok"
+      }
+    }
+
+GET /v1/ai/navigation/realtime-config  (Bearer requis, 10/minute)
+  Token éphémère pour connexion WebSocket vocale temps-réel.
+
+  Response 200 :
+    {
+      "data": {
+        "websocket_url": "wss://build.lewisnote.com/v1/realtime",
+        "ephemeral_token": "...",
+        "model": "gpt-realtime-1.5",
+        "expires_at": 1234567890
+      }
+    }
+
+POST /v1/ai/navigation/trip-summary  (Bearer requis, 10/minute)
+  Résumé vocal de fin de trajet.
+
+  Request :  { "session_id": "uuid", "lang": "fr" }
+  Response 200 :
+    {
+      "data": {
+        "summary_text": "Trajet de 3.2 km effectué en 12 minutes.",
+        "audio_base64": "base64...",
+        "lang": "fr"
+      }
+    }
+
+------------------------------------------------------------------------
+PASSABILITÉ DES ROUTES
+------------------------------------------------------------------------
+
+GET /v1/risk/segment-passability?segment_key=seg:6.37:2.43
+  (segment_key doit commencer par "seg:" ou "tile:")
+
+  Response 200 :
+    {
+      "data": {
+        "segment_key": "seg:6.37:2.43",
+        "passability": 0.75,      // 0.0 = impraticable, 1.0 = parfait
+        "avg_speed_kph": 28.5,
+        "incident_count": 1,
+        "weather_penalty": 0.0,
+        "weather_condition": "Clear",
+        "data_quality": "high"
+      }
+    }
+
+
+================================================================================
+PARTIE 4 — CODES D'ERREUR DE RÉFÉRENCE
+================================================================================
+
+Code                    | HTTP | Signification               | Action UI recommandée
+------------------------|------|-----------------------------|---------------------------
+UNAUTHORIZED            | 401  | Token invalide/expiré       | Rediriger vers login
+FORBIDDEN               | 403  | Action non autorisée        | Afficher message d'erreur
+NOT_FOUND               | 404  | Ressource introuvable       | Afficher "introuvable"
+CONFLICT                | 409  | Email/phone déjà utilisé    | "Compte déjà existant"
+VALIDATION_ERROR        | 422  | Corps de requête invalide   | Afficher erreur de champ
+RATE_LIMITED            | 429  | Trop de tentatives          | "Réessayez dans X secondes"
+GPS_AGG_UNAVAILABLE     | 503  | Pipeline GPS indisponible   | Ignorer silencieusement
+AI_PROVIDER_UNAVAILABLE | 503  | IA indisponible             | Fallback sans IA
+VOICE_SESSION_EXPIRED   | 410  | Session vocale expirée      | Relancer la session
+WEATHER_UNAVAILABLE     | 503  | Météo indisponible          | Ignorer silencieusement
+INTERNAL_ERROR          | 500  | Erreur serveur              | "Erreur, réessayez"
+
+
+================================================================================
+PARTIE 5 — RÉSUMÉ DES CHANGEMENTS
+================================================================================
+
+NOUVEAU — Système OTP complet (remplace Clerk) :
+  POST /v1/auth/otp/send       — envoie un code 6 chiffres par email
+  POST /v1/auth/otp/verify     — vérifie le code, retourne un access_token
+  POST /v1/auth/password-reset — reset mot de passe avec code OTP
+
+MODIFIÉ — GET /v1/auth/me :
+  Deux nouveaux champs : "email_verified" (bool), "phone_verified" (bool)
+
+MODIFIÉ — POST /v1/navigation/sessions :
+  Body strictement validé, 422 si origin/destination manquant
+
+MODIFIÉ — POST /v1/navigation/sessions/{id}/position :
+  Body strictement validé
+  Nouveaux champs réponse : remaining_geometry, cumulative_distance_m, side (landmark)
+  ETA recalculé depuis vitesse réelle
+  Auto-reroute serveur-side (ne plus appeler /reroute manuellement)
+
+NOUVEAU — POST /v1/contributions/express-report
+NOUVEAU — POST /v1/map/zones?suggest=true
+NOUVEAU — POST /v1/predict/traffic/llm
+NOUVEAU — POST /v1/ai/navigation/voice-command
+NOUVEAU — GET  /v1/ai/navigation/realtime-config
+NOUVEAU — POST /v1/ai/navigation/trip-summary
+NOUVEAU — GET  /v1/risk/segment-passability
+
+INCHANGÉ — Tout le reste (feed, routing, alerts, places, map, telemetry GPS)
+           est rétrocompatible.
+
+================================================================================
+FIN DU DOCUMENT
+================================================================================

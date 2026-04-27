@@ -1,0 +1,78 @@
+name: Routing Perf Probe
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"
+
+jobs:
+  routing-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare backend env for docker compose
+        working-directory: backend
+        run: |
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+
+      - name: Build and start backend stack
+        working-directory: backend
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY || 'dummy' }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY || 'perf-test-secret' }}
+        run: |
+          docker compose build api
+          docker compose up -d db redis minio api
+
+      - name: Run routing p95 probe
+        working-directory: backend
+        env:
+          ROUTING_ACCESS_TOKEN: ${{ secrets.ROUTING_ACCESS_TOKEN || '' }}
+          PERF_PROBE_SAMPLES: ${{ vars.PERF_PROBE_SAMPLES || '30' }}
+          PERF_PROBE_WARMUP: ${{ vars.PERF_PROBE_WARMUP || '5' }}
+          PERF_PROBE_TIMEOUT: ${{ vars.PERF_PROBE_TIMEOUT || '4.0' }}
+          PERF_PROBE_TARGET_MS: ${{ vars.PERF_PROBE_TARGET_MS || '800' }}
+          PERF_PROBE_MAX_FAIL_RATE: ${{ vars.PERF_PROBE_MAX_FAIL_RATE || '0.2' }}
+          PERF_PROBE_MIN_SUCCESS: ${{ vars.PERF_PROBE_MIN_SUCCESS || '15' }}
+        run: |
+          mkdir -p .artifacts/perf
+          probe_args=(
+            python
+            scripts/routing_p95_probe.py
+            --base-url
+            http://api:8000
+            --samples
+            "${PERF_PROBE_SAMPLES}"
+            --warmup
+            "${PERF_PROBE_WARMUP}"
+            --timeout
+            "${PERF_PROBE_TIMEOUT}"
+            --target-ms
+            "${PERF_PROBE_TARGET_MS}"
+            --max-fail-rate
+            "${PERF_PROBE_MAX_FAIL_RATE}"
+            --min-success
+            "${PERF_PROBE_MIN_SUCCESS}"
+            --json-out
+            .artifacts/perf/routing_probe.json
+          )
+          if [ -n "${ROUTING_ACCESS_TOKEN}" ]; then
+            probe_args+=(--token "${ROUTING_ACCESS_TOKEN}")
+          fi
+          docker compose run --rm api "${probe_args[@]}" | tee .artifacts/perf/routing_probe.log
+
+      - name: Upload perf artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-perf-probe
+          path: backend/.artifacts/perf/
+          if-no-files-found: ignore
+
+      - name: Docker cleanup
+        if: always()
+        working-directory: backend
+        run: docker compose down -v --remove-orphans

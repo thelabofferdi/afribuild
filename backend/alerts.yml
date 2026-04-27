@@ -1,0 +1,91 @@
+groups:
+  - name: afribuild_slo
+    rules:
+      # API read p95 < 300ms
+      - alert: APIReadLatencyHigh
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{method="GET"}[5m])) > 0.3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API read p95 latency > 300ms"
+
+      # API write p95 < 500ms
+      - alert: APIWriteLatencyHigh
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{method="POST"}[5m])) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API write p95 latency > 500ms"
+
+      # 5xx error rate > 1%
+      - alert: High5xxRate
+        expr: |
+          rate(http_requests_total{status=~"5.."}[5m])
+          / rate(http_requests_total[5m]) > 0.01
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx error rate > 1%"
+
+      - alert: MLOnlineFallbackRateHighWarning
+        expr: |
+          ml_online_samples >= 100
+          and ml_online_fallback_rate > 0.20
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ML online fallback rate warning (>20%)"
+
+      - alert: MLOnlineFallbackRateHighCritical
+        expr: |
+          ml_online_samples >= 100
+          and ml_online_fallback_rate > 0.35
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ML online fallback rate critical (>35%)"
+
+      - alert: MLOnlineErrorP95ProxyHighWarning
+        expr: |
+          ml_online_samples >= 50
+          and ml_online_error_p95_proxy_seconds > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ML online error p95 proxy warning (>90s)"
+
+      - alert: MLOnlineErrorP95ProxyHighCritical
+        expr: |
+          ml_online_samples >= 50
+          and ml_online_error_p95_proxy_seconds > 180
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ML online error p95 proxy critical (>180s)"
+
+      - alert: MLOnlineFeatureCoverageLowWarning
+        expr: |
+          ml_online_samples >= 100
+          and ml_online_feature_coverage_ratio < 0.70
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ML online feature coverage warning (<70%)"
+
+      - alert: MLOnlineFeatureCoverageLowCritical
+        expr: |
+          ml_online_samples >= 100
+          and ml_online_feature_coverage_ratio < 0.50
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ML online feature coverage critical (<50%)"

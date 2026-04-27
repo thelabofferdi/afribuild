@@ -1,0 +1,958 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AfiBuild Local Console</title>
+  <style>
+    :root {
+      --bg-a: #f3efe2;
+      --bg-b: #d8ebe8;
+      --ink: #163237;
+      --ink-soft: #3f5e63;
+      --accent: #ca5d2f;
+      --accent-soft: #f5d1b2;
+      --card: #fffdf8;
+      --line: #c6dbd8;
+      --ok: #1e8b5b;
+      --warn: #bf6a14;
+      --err: #b53b35;
+      --shadow: 0 14px 34px rgba(22, 50, 55, 0.12);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Space Grotesk", "Fira Sans", "Noto Sans", sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(1200px 640px at 100% -10%, rgba(202, 93, 47, 0.18), transparent 62%),
+        radial-gradient(960px 520px at -10% 100%, rgba(24, 110, 118, 0.2), transparent 58%),
+        linear-gradient(130deg, var(--bg-a), var(--bg-b));
+    }
+
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 18px;
+    }
+
+    .hero {
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: linear-gradient(140deg, rgba(255, 253, 248, 0.95), rgba(235, 244, 242, 0.95));
+      box-shadow: var(--shadow);
+      padding: 20px;
+      margin-bottom: 16px;
+      animation: rise 380ms ease-out both;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.5rem, 3vw, 2.3rem);
+      line-height: 1.08;
+    }
+
+    .subtitle {
+      margin-top: 8px;
+      color: var(--ink-soft);
+      font-size: 0.98rem;
+      max-width: 72ch;
+    }
+
+    .layout {
+      display: grid;
+      gap: 14px;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .card {
+      grid-column: span 12;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(12px);
+      animation: rise 360ms ease-out forwards;
+    }
+
+    .card:nth-child(1) { animation-delay: 40ms; }
+    .card:nth-child(2) { animation-delay: 70ms; }
+    .card:nth-child(3) { animation-delay: 100ms; }
+    .card:nth-child(4) { animation-delay: 130ms; }
+    .card:nth-child(5) { animation-delay: 160ms; }
+    .card:nth-child(6) { animation-delay: 190ms; }
+
+    .guestfeed { grid-column: span 12; }
+    .guestalerts { grid-column: span 12; }
+    .auth { grid-column: span 12; }
+    .health { grid-column: span 12; }
+    .routing { grid-column: span 12; }
+    .alerts { grid-column: span 12; }
+    .reports { grid-column: span 12; }
+    .logbox { grid-column: span 12; }
+
+    @media (min-width: 920px) {
+      .guestfeed { grid-column: span 7; }
+      .guestalerts { grid-column: span 5; }
+      .auth { grid-column: span 6; }
+      .health { grid-column: span 6; }
+      .routing { grid-column: span 7; }
+      .alerts { grid-column: span 5; }
+      .reports { grid-column: span 7; }
+      .logbox { grid-column: span 5; }
+    }
+
+    h2 {
+      margin: 0 0 8px;
+      font-size: 1.06rem;
+    }
+
+    p {
+      margin: 0 0 10px;
+      color: var(--ink-soft);
+      font-size: 0.93rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .grid.cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .field {
+      display: grid;
+      gap: 4px;
+    }
+
+    label {
+      font-size: 0.78rem;
+      color: var(--ink-soft);
+    }
+
+    input,
+    select,
+    textarea {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 9px 10px;
+      font: inherit;
+      background: #fff;
+      color: var(--ink);
+    }
+
+    textarea {
+      min-height: 86px;
+      resize: vertical;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    button {
+      border: 0;
+      border-radius: 999px;
+      padding: 9px 14px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      color: #fff;
+      background: linear-gradient(145deg, #ca5d2f, #aa4c24);
+      transition: transform 120ms ease, filter 120ms ease;
+    }
+
+    button.alt {
+      background: linear-gradient(145deg, #1c7a83, #125961);
+    }
+
+    button.ghost {
+      color: var(--ink);
+      background: linear-gradient(145deg, #f2eee2, #e6f1ef);
+      border: 1px solid var(--line);
+    }
+
+    button:hover {
+      transform: translateY(-1px);
+      filter: brightness(1.03);
+    }
+
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.9rem;
+      margin: 8px 0;
+    }
+
+    .pill {
+      display: inline-block;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: var(--accent-soft);
+      color: #76452f;
+    }
+
+    .pill.ok { background: rgba(30, 139, 91, 0.18); color: var(--ok); }
+    .pill.warn { background: rgba(191, 106, 20, 0.2); color: var(--warn); }
+    .pill.err { background: rgba(181, 59, 53, 0.2); color: var(--err); }
+
+    pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: #0f262b;
+      color: #dbe7e5;
+      font-size: 0.77rem;
+      line-height: 1.42;
+      max-height: 350px;
+      overflow: auto;
+    }
+
+    .small {
+      font-size: 0.78rem;
+      color: var(--ink-soft);
+    }
+
+    @keyframes rise {
+      from {
+        opacity: 0;
+        transform: translateY(12px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="hero">
+      <span class="eyebrow">AfiBuild Local-First MVP</span>
+      <h1>Console visible pour les briques terrain</h1>
+      <div class="subtitle">
+        Cette page permet de tester rapidement les flux concrets: login, health, routing, alertes live,
+        signalement voix/photo. Toutes les requetes pointent vers cette API locale.
+      </div>
+    </section>
+
+    <main class="layout">
+      <section class="card guestfeed">
+        <h2>Guest APIs: feed + contribution lookup</h2>
+        <p>Tests sans login pour <code>/v1/feed/viewport</code>, <code>/v1/feed/viewport/ws</code> et <code>/v1/contributions/public/{id}</code>.</p>
+
+        <div class="field">
+          <label for="viewportQuery">Viewport query string</label>
+          <input id="viewportQuery" type="text" value="min_lat=6.30&max_lat=6.50&min_lng=2.30&max_lng=2.50&limit=10">
+        </div>
+        <div class="btn-row">
+          <button id="viewportBtn" class="alt">GET /v1/feed/viewport</button>
+          <button id="viewportWsBtn" class="ghost">Connect feed viewport WS</button>
+          <button id="viewportWsCloseBtn" class="ghost">Close feed viewport WS</button>
+        </div>
+        <div class="status"><span id="viewportWsState" class="pill warn">feed ws offline</span></div>
+        <pre id="viewportOut">{}</pre>
+        <pre id="viewportWsOut">{}</pre>
+
+        <div class="grid" style="margin-top:10px;">
+          <div class="field"><label for="publicContributionId">Contribution ID</label><input id="publicContributionId" type="text" placeholder="uuid"></div>
+        </div>
+        <div class="btn-row">
+          <button id="publicContributionBtn" class="ghost">GET /v1/contributions/public/{id}</button>
+        </div>
+        <pre id="publicContributionOut">{}</pre>
+      </section>
+
+      <section class="card guestalerts">
+        <h2>Guest APIs: public alerts + websocket</h2>
+        <p>Lecture publique via <code>/v1/alerts/public</code> / <code>/v1/alerts/public/bbox</code> et ecoute live via <code>/v1/alerts/public/ws</code>.</p>
+
+        <div class="grid">
+          <div class="field"><label for="guestLat">Center lat</label><input id="guestLat" type="number" step="0.0001" value="6.37"></div>
+          <div class="field"><label for="guestLng">Center lng</label><input id="guestLng" type="number" step="0.0001" value="2.43"></div>
+          <div class="field"><label for="guestRadius">Radius m</label><input id="guestRadius" type="number" value="5000"></div>
+          <div class="field"><label for="guestCategory">Category</label><input id="guestCategory" type="text" value="transport"></div>
+          <div class="field"><label for="guestSeverity">Severity</label><input id="guestSeverity" type="text" placeholder="low|medium|high"></div>
+          <div class="field"><label for="guestLimit">Limit</label><input id="guestLimit" type="number" min="1" max="100" value="20"></div>
+        </div>
+        <div class="btn-row">
+          <button id="publicAlertsBtn" class="alt">GET /v1/alerts/public</button>
+          <button id="guestWsBtn" class="ghost">Connect public WS</button>
+          <button id="guestWsCloseBtn" class="ghost">Close public WS</button>
+        </div>
+        <div class="status"><span id="guestWsState" class="pill warn">guest ws offline</span></div>
+        <pre id="publicAlertsOut">{}</pre>
+
+        <div class="grid" style="margin-top:10px;">
+          <div class="field"><label for="alertsMinLat">Bbox min lat</label><input id="alertsMinLat" type="number" step="0.0001" value="6.30"></div>
+          <div class="field"><label for="alertsMaxLat">Bbox max lat</label><input id="alertsMaxLat" type="number" step="0.0001" value="6.50"></div>
+          <div class="field"><label for="alertsMinLng">Bbox min lng</label><input id="alertsMinLng" type="number" step="0.0001" value="2.30"></div>
+          <div class="field"><label for="alertsMaxLng">Bbox max lng</label><input id="alertsMaxLng" type="number" step="0.0001" value="2.50"></div>
+          <div class="field"><label for="alertsBboxCategory">Bbox category</label><input id="alertsBboxCategory" type="text" value="transport"></div>
+          <div class="field"><label for="alertsBboxSeverity">Bbox severity</label><input id="alertsBboxSeverity" type="text" placeholder="low|medium|high"></div>
+          <div class="field"><label for="alertsBboxSince">Bbox since (ISO)</label><input id="alertsBboxSince" type="text" placeholder="2026-01-01T00:00:00+00:00"></div>
+          <div class="field"><label for="alertsBboxLimit">Bbox limit</label><input id="alertsBboxLimit" type="number" min="1" max="500" value="100"></div>
+        </div>
+        <div class="btn-row">
+          <button id="publicAlertsBboxBtn" class="ghost">GET /v1/alerts/public/bbox</button>
+        </div>
+        <pre id="publicAlertsBboxOut">{}</pre>
+      </section>
+
+      <section class="card auth">
+        <h2>1) Auth</h2>
+        <p>Creer un compte puis recuperer un token JWT pour les autres operations.</p>
+        <div class="grid">
+          <div class="field">
+            <label for="authEmail">Email</label>
+            <input id="authEmail" type="email" value="demo@example.com">
+          </div>
+          <div class="field">
+            <label for="authPassword">Password</label>
+            <input id="authPassword" type="password" value="Password123">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="registerBtn">Register</button>
+          <button id="loginBtn" class="alt">Login</button>
+          <button id="logoutBtn" class="ghost">Reset token</button>
+        </div>
+        <div class="status">
+          <span id="tokenState" class="pill warn">no token</span>
+          <span class="small" id="tokenHint">Connectez-vous pour activer les appels proteges.</span>
+        </div>
+      </section>
+
+      <section class="card health">
+        <h2>2) Health</h2>
+        <p>Observe le mode degrade (db/redis) tel qu'expose par <code>/health</code>.</p>
+        <div class="btn-row">
+          <button id="healthBtn" class="alt">Check health</button>
+        </div>
+        <div class="status">
+          <span id="healthPill" class="pill">unknown</span>
+        </div>
+        <pre id="healthOut">{}</pre>
+      </section>
+
+      <section class="card routing">
+        <h2>3) Routing compute</h2>
+        <p>Teste les alternatives avec score/confiance et fallback provider.</p>
+        <div class="grid cols-3">
+          <div class="field"><label for="oLat">Origin lat</label><input id="oLat" type="number" step="0.0001" value="6.37"></div>
+          <div class="field"><label for="oLng">Origin lng</label><input id="oLng" type="number" step="0.0001" value="2.43"></div>
+          <div class="field"><label for="mode">Mode</label>
+            <select id="mode">
+              <option value="voiture">voiture</option>
+              <option value="moto">moto</option>
+              <option value="pieton">pieton</option>
+            </select>
+          </div>
+          <div class="field"><label for="dLat">Destination lat</label><input id="dLat" type="number" step="0.0001" value="6.45"></div>
+          <div class="field"><label for="dLng">Destination lng</label><input id="dLng" type="number" step="0.0001" value="2.50"></div>
+          <div class="field"><label for="alts">Alternatives</label><input id="alts" type="number" min="1" max="3" value="3"></div>
+        </div>
+        <div class="field">
+          <label for="avoid">Avoid categories (comma)</label>
+          <input id="avoid" type="text" value="incident,flood">
+        </div>
+        <div class="btn-row">
+          <button id="routingBtn">Compute route</button>
+        </div>
+        <pre id="routingOut">{}</pre>
+      </section>
+
+      <section class="card alerts">
+        <h2>4) Alerts live</h2>
+        <p>Creer une subscription puis lire polling + websocket.</p>
+        <div class="grid">
+          <div class="field"><label for="aLat">Center lat</label><input id="aLat" type="number" step="0.0001" value="6.37"></div>
+          <div class="field"><label for="aLng">Center lng</label><input id="aLng" type="number" step="0.0001" value="2.43"></div>
+          <div class="field"><label for="aRadius">Radius m</label><input id="aRadius" type="number" value="5000"></div>
+          <div class="field"><label for="aCategories">Categories</label><input id="aCategories" type="text" value="transport,incident"></div>
+        </div>
+        <div class="btn-row">
+          <button id="subBtn">Create subscription</button>
+          <button id="pollBtn" class="alt">Poll alerts</button>
+          <button id="wsBtn" class="ghost">Connect websocket</button>
+        </div>
+        <div class="status"><span id="wsState" class="pill warn">ws offline</span></div>
+        <pre id="alertsOut">{}</pre>
+      </section>
+
+      <section class="card reports">
+        <h2>5) Voice / Photo report</h2>
+        <p>Creer des drafts structures avec suggested + confirmed.</p>
+
+        <div class="grid">
+          <div class="field"><label for="voiceUrl">Audio URL</label><input id="voiceUrl" type="text" value="s3://bucket/demo-audio.ogg"></div>
+          <div class="field"><label for="voiceCategory">Voice category hint</label><input id="voiceCategory" type="text" value="transport"></div>
+        </div>
+        <div class="btn-row">
+          <button id="voiceBtn">Send voice report</button>
+        </div>
+
+        <div class="grid" style="margin-top:10px;">
+          <div class="field"><label for="photoRef">Photo media ref</label><input id="photoRef" type="text" value="contributions/demo/photo.jpg"></div>
+          <div class="field"><label for="photoCategory">Photo category hint</label><input id="photoCategory" type="text" value="transport"></div>
+        </div>
+        <div class="field">
+          <label for="photoNote">Photo note</label>
+          <textarea id="photoNote">Obstacle sur la voie principale.</textarea>
+        </div>
+        <div class="btn-row">
+          <button id="photoBtn" class="alt">Send photo report</button>
+        </div>
+        <pre id="reportsOut">{}</pre>
+      </section>
+
+      <section class="card logbox">
+        <h2>Event log</h2>
+        <p>Trace simplifiee des actions et erreurs API.</p>
+        <pre id="logOut">ready</pre>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      token: "",
+      ws: null,
+      guestWs: null,
+      viewportWs: null,
+    };
+
+    const refs = {
+      tokenState: document.getElementById("tokenState"),
+      tokenHint: document.getElementById("tokenHint"),
+      healthPill: document.getElementById("healthPill"),
+      healthOut: document.getElementById("healthOut"),
+      routingOut: document.getElementById("routingOut"),
+      alertsOut: document.getElementById("alertsOut"),
+      reportsOut: document.getElementById("reportsOut"),
+      viewportOut: document.getElementById("viewportOut"),
+      viewportWsOut: document.getElementById("viewportWsOut"),
+      publicContributionOut: document.getElementById("publicContributionOut"),
+      publicAlertsOut: document.getElementById("publicAlertsOut"),
+      publicAlertsBboxOut: document.getElementById("publicAlertsBboxOut"),
+      wsState: document.getElementById("wsState"),
+      guestWsState: document.getElementById("guestWsState"),
+      viewportWsState: document.getElementById("viewportWsState"),
+      logOut: document.getElementById("logOut"),
+    };
+
+    function logLine(message, data) {
+      const ts = new Date().toISOString();
+      const suffix = data ? ` ${JSON.stringify(data)}` : "";
+      if (!refs.logOut) return;
+      refs.logOut.textContent = `[${ts}] ${message}${suffix}\n` + refs.logOut.textContent;
+    }
+
+    function jsonView(el, value) {
+      if (!el) return;
+      el.textContent = JSON.stringify(value, null, 2);
+    }
+
+    function asData(value) {
+      if (!value || typeof value !== "object") return {};
+      if (!value.data || typeof value.data !== "object") return {};
+      return value.data;
+    }
+
+    function appendQuery(search, key, value) {
+      if (value === null || value === undefined) return;
+      if (typeof value === "number" && Number.isNaN(value)) return;
+      const raw = String(value).trim();
+      if (!raw) return;
+      search.set(key, raw);
+    }
+
+    function setToken(token) {
+      state.token = token || "";
+      if (state.token && refs.tokenState && refs.tokenHint) {
+        refs.tokenState.textContent = "token ready";
+        refs.tokenState.className = "pill ok";
+        refs.tokenHint.textContent = "JWT actif pour routing, alertes et reports.";
+      } else if (refs.tokenState && refs.tokenHint) {
+        refs.tokenState.textContent = "no token";
+        refs.tokenState.className = "pill warn";
+        refs.tokenHint.textContent = "Connectez-vous pour activer les appels proteges.";
+      }
+    }
+
+    async function getViewportFeed() {
+      try {
+        const queryRaw = document.getElementById("viewportQuery")?.value || "";
+        const query = queryRaw.trim();
+        const path = query ? `/v1/feed/viewport?${query}` : "/v1/feed/viewport";
+        const data = await api(path);
+        jsonView(refs.viewportOut, data);
+        const payload = asData(data);
+        const itemCount = Array.isArray(payload.items) ? payload.items.length : 0;
+        logLine("feed viewport ok", { count: itemCount });
+      } catch (err) {
+        jsonView(refs.viewportOut, err);
+        logLine("feed viewport error", err);
+      }
+    }
+
+    async function getPublicContribution() {
+      const contributionId = (document.getElementById("publicContributionId")?.value || "").trim();
+      if (!contributionId) {
+        const err = { message: "Contribution ID requis" };
+        jsonView(refs.publicContributionOut, err);
+        logLine("public contribution error", err);
+        return;
+      }
+
+      try {
+        const data = await api(`/v1/contributions/public/${encodeURIComponent(contributionId)}`);
+        jsonView(refs.publicContributionOut, data);
+        const payload = asData(data);
+        logLine("public contribution ok", { id: payload.id || contributionId });
+      } catch (err) {
+        jsonView(refs.publicContributionOut, err);
+        logLine("public contribution error", err);
+      }
+    }
+
+    function closeViewportWs(reason = "manual-close") {
+      if (state.viewportWs) {
+        state.viewportWs.close(1000, reason);
+        state.viewportWs = null;
+      }
+    }
+
+    function connectViewportWs() {
+      if (state.viewportWs) {
+        closeViewportWs("reconnect");
+      }
+
+      const queryRaw = document.getElementById("viewportQuery")?.value || "";
+      const params = new URLSearchParams(queryRaw.trim());
+      const search = new URLSearchParams();
+      appendQuery(search, "min_lat", params.get("min_lat"));
+      appendQuery(search, "max_lat", params.get("max_lat"));
+      appendQuery(search, "min_lng", params.get("min_lng"));
+      appendQuery(search, "max_lng", params.get("max_lng"));
+      appendQuery(search, "category", params.get("category"));
+
+      const proto = window.location.protocol === "https:" ? "wss" : "ws";
+      const qs = search.toString();
+      const wsUrl = `${proto}://${window.location.host}/v1/feed/viewport/ws${qs ? `?${qs}` : ""}`;
+      state.viewportWs = new WebSocket(wsUrl);
+
+      if (refs.viewportWsState) {
+        refs.viewportWsState.textContent = "feed ws connecting";
+        refs.viewportWsState.className = "pill warn";
+      }
+
+      state.viewportWs.onopen = () => {
+        if (refs.viewportWsState) {
+          refs.viewportWsState.textContent = "feed ws online";
+          refs.viewportWsState.className = "pill ok";
+        }
+        logLine("feed viewport ws connected");
+      };
+
+      state.viewportWs.onmessage = (event) => {
+        let payload = event.data;
+        try { payload = JSON.parse(event.data); } catch (_) {}
+        jsonView(refs.viewportWsOut, payload);
+        logLine("feed viewport ws message", payload);
+      };
+
+      state.viewportWs.onclose = () => {
+        if (refs.viewportWsState) {
+          refs.viewportWsState.textContent = "feed ws offline";
+          refs.viewportWsState.className = "pill warn";
+        }
+        state.viewportWs = null;
+        logLine("feed viewport ws closed");
+      };
+
+      state.viewportWs.onerror = () => {
+        if (refs.viewportWsState) {
+          refs.viewportWsState.textContent = "feed ws error";
+          refs.viewportWsState.className = "pill err";
+        }
+        logLine("feed viewport ws error");
+      };
+    }
+
+    async function getPublicAlerts() {
+      try {
+        const search = new URLSearchParams();
+        appendQuery(search, "lat", Number(document.getElementById("guestLat")?.value));
+        appendQuery(search, "lng", Number(document.getElementById("guestLng")?.value));
+        appendQuery(search, "radius_m", Number(document.getElementById("guestRadius")?.value));
+        appendQuery(search, "category", document.getElementById("guestCategory")?.value || "");
+        appendQuery(search, "severity", document.getElementById("guestSeverity")?.value || "");
+        appendQuery(search, "limit", Number(document.getElementById("guestLimit")?.value));
+        const qs = search.toString();
+        const data = await api(qs ? `/v1/alerts/public?${qs}` : "/v1/alerts/public");
+        jsonView(refs.publicAlertsOut, data);
+        const payload = asData(data);
+        const itemCount = Array.isArray(payload.items) ? payload.items.length : 0;
+        logLine("public alerts ok", { count: itemCount });
+      } catch (err) {
+        jsonView(refs.publicAlertsOut, err);
+        logLine("public alerts error", err);
+      }
+    }
+
+    async function getPublicAlertsBbox() {
+      try {
+        const search = new URLSearchParams();
+        appendQuery(search, "min_lat", Number(document.getElementById("alertsMinLat")?.value));
+        appendQuery(search, "max_lat", Number(document.getElementById("alertsMaxLat")?.value));
+        appendQuery(search, "min_lng", Number(document.getElementById("alertsMinLng")?.value));
+        appendQuery(search, "max_lng", Number(document.getElementById("alertsMaxLng")?.value));
+        appendQuery(search, "category", document.getElementById("alertsBboxCategory")?.value || "");
+        appendQuery(search, "severity", document.getElementById("alertsBboxSeverity")?.value || "");
+        appendQuery(search, "since", document.getElementById("alertsBboxSince")?.value || "");
+        appendQuery(search, "limit", Number(document.getElementById("alertsBboxLimit")?.value));
+        const qs = search.toString();
+        const data = await api(qs ? `/v1/alerts/public/bbox?${qs}` : "/v1/alerts/public/bbox");
+        jsonView(refs.publicAlertsBboxOut, data);
+        const payload = asData(data);
+        const itemCount = Array.isArray(payload.items) ? payload.items.length : 0;
+        const totalCount = payload.meta && typeof payload.meta.total_count === "number" ? payload.meta.total_count : null;
+        logLine("public alerts bbox ok", { count: itemCount, total_count: totalCount });
+      } catch (err) {
+        jsonView(refs.publicAlertsBboxOut, err);
+        logLine("public alerts bbox error", err);
+      }
+    }
+
+    function closeGuestWs(reason = "manual-close") {
+      if (state.guestWs) {
+        state.guestWs.close(1000, reason);
+        state.guestWs = null;
+      }
+    }
+
+    function connectGuestWs() {
+      if (state.guestWs) {
+        closeGuestWs("reconnect");
+      }
+
+      const search = new URLSearchParams();
+      appendQuery(search, "lat", Number(document.getElementById("guestLat")?.value));
+      appendQuery(search, "lng", Number(document.getElementById("guestLng")?.value));
+      appendQuery(search, "radius_m", Number(document.getElementById("guestRadius")?.value));
+      appendQuery(search, "category", document.getElementById("guestCategory")?.value || "");
+      appendQuery(search, "severity", document.getElementById("guestSeverity")?.value || "");
+
+      const proto = window.location.protocol === "https:" ? "wss" : "ws";
+      const qs = search.toString();
+      const wsUrl = `${proto}://${window.location.host}/v1/alerts/public/ws${qs ? `?${qs}` : ""}`;
+      state.guestWs = new WebSocket(wsUrl);
+
+      if (refs.guestWsState) {
+        refs.guestWsState.textContent = "guest ws connecting";
+        refs.guestWsState.className = "pill warn";
+      }
+
+      state.guestWs.onopen = () => {
+        if (refs.guestWsState) {
+          refs.guestWsState.textContent = "guest ws online";
+          refs.guestWsState.className = "pill ok";
+        }
+        logLine("guest ws connected");
+      };
+
+      state.guestWs.onmessage = (event) => {
+        let payload = event.data;
+        try { payload = JSON.parse(event.data); } catch (_) {}
+        jsonView(refs.publicAlertsOut, payload);
+        logLine("guest ws message", payload);
+      };
+
+      state.guestWs.onclose = () => {
+        if (refs.guestWsState) {
+          refs.guestWsState.textContent = "guest ws offline";
+          refs.guestWsState.className = "pill warn";
+        }
+        state.guestWs = null;
+        logLine("guest ws closed");
+      };
+
+      state.guestWs.onerror = () => {
+        if (refs.guestWsState) {
+          refs.guestWsState.textContent = "guest ws error";
+          refs.guestWsState.className = "pill err";
+        }
+        logLine("guest ws error");
+      };
+    }
+
+    async function api(path, method = "GET", payload = null, withAuth = false) {
+      const headers = { "Content-Type": "application/json" };
+      if (withAuth && state.token) {
+        headers.Authorization = `Bearer ${state.token}`;
+      }
+      const res = await fetch(path, {
+        method,
+        headers,
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+      const raw = await res.text();
+      let body = raw;
+      try { body = JSON.parse(raw); } catch (_) {}
+      if (!res.ok) {
+        const err = { status: res.status, body };
+        throw err;
+      }
+      return body;
+    }
+
+    function requiredAuth() {
+      if (!state.token) {
+        throw new Error("Login requis");
+      }
+    }
+
+    async function register() {
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+      const payload = { email, password, consent: true };
+      try {
+        const data = await api("/v1/auth/register", "POST", payload);
+        logLine("register ok", asData(data));
+      } catch (err) {
+        logLine("register error", err);
+      }
+    }
+
+    async function login() {
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+      const payload = { email, password };
+      try {
+        const data = await api("/v1/auth/login", "POST", payload);
+        const token = data.data && data.data.access_token ? data.data.access_token : "";
+        setToken(token);
+        logLine("login ok");
+      } catch (err) {
+        setToken("");
+        logLine("login error", err);
+      }
+    }
+
+    async function checkHealth() {
+      try {
+        const data = await api("/health");
+        jsonView(refs.healthOut, data);
+        const status = String(data.status || "unknown");
+        refs.healthPill.textContent = status;
+        refs.healthPill.className = `pill ${status === "ok" ? "ok" : status === "degraded" ? "warn" : "err"}`;
+      } catch (err) {
+        refs.healthPill.textContent = "error";
+        refs.healthPill.className = "pill err";
+        jsonView(refs.healthOut, err);
+      }
+    }
+
+    async function computeRouting() {
+      try {
+        requiredAuth();
+        const avoidRaw = document.getElementById("avoid").value;
+        const payload = {
+          origin: {
+            lat: Number(document.getElementById("oLat").value),
+            lng: Number(document.getElementById("oLng").value),
+          },
+          destination: {
+            lat: Number(document.getElementById("dLat").value),
+            lng: Number(document.getElementById("dLng").value),
+          },
+          mode: document.getElementById("mode").value,
+          options: {
+            alternatives: Number(document.getElementById("alts").value),
+            avoid_categories: avoidRaw.split(",").map((s) => s.trim()).filter(Boolean),
+            prefer_fastest: true,
+          },
+        };
+        const data = await api("/v1/routing/compute", "POST", payload, true);
+        jsonView(refs.routingOut, data);
+        const routingData = asData(data);
+        const altCount = Array.isArray(routingData.alternatives) ? routingData.alternatives.length : 0;
+        logLine("routing ok", { alternatives: altCount, cached: Boolean(routingData.cached) });
+      } catch (err) {
+        jsonView(refs.routingOut, err);
+        logLine("routing error", err);
+      }
+    }
+
+    async function createSubscription() {
+      try {
+        requiredAuth();
+        const payload = {
+          center_lat: Number(document.getElementById("aLat").value),
+          center_lng: Number(document.getElementById("aLng").value),
+          radius_m: Number(document.getElementById("aRadius").value),
+          categories: document.getElementById("aCategories").value.split(",").map((s) => s.trim()).filter(Boolean),
+          transport_mode: "voiture",
+        };
+        const data = await api("/v1/alerts/subscriptions", "POST", payload, true);
+        jsonView(refs.alertsOut, data);
+        logLine("alerts subscription ok", asData(data));
+      } catch (err) {
+        jsonView(refs.alertsOut, err);
+        logLine("alerts subscription error", err);
+      }
+    }
+
+    async function pollAlerts() {
+      try {
+        requiredAuth();
+        const data = await api("/v1/alerts", "GET", null, true);
+        jsonView(refs.alertsOut, data);
+        const alertData = asData(data);
+        const itemCount = Array.isArray(alertData.items) ? alertData.items.length : 0;
+        logLine("alerts poll ok", { count: itemCount });
+      } catch (err) {
+        jsonView(refs.alertsOut, err);
+        logLine("alerts poll error", err);
+      }
+    }
+
+    function connectWs() {
+      try {
+        requiredAuth();
+      } catch (err) {
+        logLine("ws error", { message: err.message });
+        return;
+      }
+
+      if (state.ws) {
+        state.ws.close(1000, "reconnect");
+      }
+
+      const proto = window.location.protocol === "https:" ? "wss" : "ws";
+      const wsUrl = `${proto}://${window.location.host}/v1/alerts/ws?token=${encodeURIComponent(state.token)}`;
+      state.ws = new WebSocket(wsUrl);
+
+      refs.wsState.textContent = "ws connecting";
+      refs.wsState.className = "pill warn";
+
+      state.ws.onopen = () => {
+        refs.wsState.textContent = "ws online";
+        refs.wsState.className = "pill ok";
+        logLine("ws connected");
+      };
+
+      state.ws.onmessage = (event) => {
+        let payload = event.data;
+        try { payload = JSON.parse(event.data); } catch (_) {}
+        jsonView(refs.alertsOut, payload);
+        logLine("ws message", payload);
+      };
+
+      state.ws.onclose = () => {
+        refs.wsState.textContent = "ws offline";
+        refs.wsState.className = "pill warn";
+        logLine("ws closed");
+      };
+
+      state.ws.onerror = () => {
+        refs.wsState.textContent = "ws error";
+        refs.wsState.className = "pill err";
+        logLine("ws error");
+      };
+    }
+
+    async function sendVoice() {
+      try {
+        requiredAuth();
+        const payload = {
+          audio_url: document.getElementById("voiceUrl").value.trim(),
+          lang: "fon",
+          category_hint: document.getElementById("voiceCategory").value.trim() || null,
+        };
+        const data = await api("/v1/contributions/voice-report", "POST", payload, true);
+        jsonView(refs.reportsOut, data);
+        const reportData = asData(data);
+        const voiceId = reportData.contribution && reportData.contribution.id ? reportData.contribution.id : null;
+        logLine("voice report ok", { contribution_id: voiceId });
+      } catch (err) {
+        jsonView(refs.reportsOut, err);
+        logLine("voice report error", err);
+      }
+    }
+
+    async function sendPhoto() {
+      try {
+        requiredAuth();
+        const payload = {
+          media_ref: document.getElementById("photoRef").value.trim(),
+          note: document.getElementById("photoNote").value.trim(),
+          category_hint: document.getElementById("photoCategory").value.trim() || null,
+        };
+        const data = await api("/v1/contributions/photo-report", "POST", payload, true);
+        jsonView(refs.reportsOut, data);
+        const reportData = asData(data);
+        const photoId = reportData.contribution && reportData.contribution.id ? reportData.contribution.id : null;
+        logLine("photo report ok", { contribution_id: photoId });
+      } catch (err) {
+        jsonView(refs.reportsOut, err);
+        logLine("photo report error", err);
+      }
+    }
+
+    document.getElementById("viewportBtn").addEventListener("click", getViewportFeed);
+    document.getElementById("viewportWsBtn").addEventListener("click", connectViewportWs);
+    document.getElementById("viewportWsCloseBtn").addEventListener("click", () => closeViewportWs());
+    document.getElementById("publicContributionBtn").addEventListener("click", getPublicContribution);
+    document.getElementById("publicAlertsBtn").addEventListener("click", getPublicAlerts);
+    document.getElementById("publicAlertsBboxBtn").addEventListener("click", getPublicAlertsBbox);
+    document.getElementById("guestWsBtn").addEventListener("click", connectGuestWs);
+    document.getElementById("guestWsCloseBtn").addEventListener("click", () => closeGuestWs());
+    document.getElementById("registerBtn").addEventListener("click", register);
+    document.getElementById("loginBtn").addEventListener("click", login);
+    document.getElementById("logoutBtn").addEventListener("click", () => setToken(""));
+    document.getElementById("healthBtn").addEventListener("click", checkHealth);
+    document.getElementById("routingBtn").addEventListener("click", computeRouting);
+    document.getElementById("subBtn").addEventListener("click", createSubscription);
+    document.getElementById("pollBtn").addEventListener("click", pollAlerts);
+    document.getElementById("wsBtn").addEventListener("click", connectWs);
+    document.getElementById("voiceBtn").addEventListener("click", sendVoice);
+    document.getElementById("photoBtn").addEventListener("click", sendPhoto);
+
+    setToken("");
+    checkHealth();
+  </script>
+</body>
+</html>

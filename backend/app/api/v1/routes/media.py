@@ -1,0 +1,64 @@
+import uuid
+import boto3
+from botocore.config import Config
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from app.core.config import settings
+from app.core.deps import get_current_user
+from app.core.responses import ApiResponse
+from app.models.user import User
+
+router = APIRouter(prefix="/media", tags=["media"])
+
+ALLOWED_CONTENT_TYPES = {
+    "image/jpeg", "image/png", "image/webp",
+    "video/mp4", "audio/mpeg", "audio/ogg",
+}
+
+
+class PresignedUrlRequest(BaseModel):
+    filename: str
+    content_type: str
+
+
+class PresignedUrlOut(BaseModel):
+    upload_url: str
+    media_ref: str
+    expires_in: int = 900
+
+
+def _s3_client():
+    return boto3.client(
+        "s3",
+        endpoint_url=settings.S3_ENDPOINT_URL,
+        aws_access_key_id=settings.S3_ACCESS_KEY,
+        aws_secret_access_key=settings.S3_SECRET_KEY,
+        config=Config(signature_version="s3v4"),
+    )
+
+
+@router.post("/presigned-url", response_model=ApiResponse[PresignedUrlOut])
+async def get_presigned_url(
+    body: PresignedUrlRequest,
+    user: User = Depends(get_current_user),
+):
+    from app.core.exceptions import AppError
+    from app.core.responses import ErrorCode
+
+    if body.content_type not in ALLOWED_CONTENT_TYPES:
+        raise AppError(ErrorCode.VALIDATION_ERROR, f"content_type not allowed: {body.content_type}")
+
+    ext = body.filename.rsplit(".", 1)[-1] if "." in body.filename else "bin"
+    key = f"contributions/{user.id}/{uuid.uuid4()}.{ext}"
+
+    url = _s3_client().generate_presigned_url(
+        "put_object",
+        Params={
+            "Bucket": settings.S3_BUCKET,
+            "Key": key,
+            "ContentType": body.content_type,
+        },
+        ExpiresIn=900,
+    )
+
+    return ApiResponse(data=PresignedUrlOut(upload_url=url, media_ref=key))
