@@ -1,107 +1,31 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
 import uuid
-from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from redis.asyncio import from_url
-from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.core.observability import incr_map_heat_cache_event
 from app.core.responses import ErrorCode
 from app.models.events import AuditLog
 from app.models.osm import OsmFeature
 from app.models.privacy import PublicMobilityTileV2, PublicZoneLabelStatus, PublicZoneLabelV1, UserGpsConsent
+from app.services.map_public_cache import (
+    cache_key as _traffic_cache_key_v2,
+    get_cached as _traffic_get_cached_v2,
+    set_cached as _traffic_set_cached_v2,
+)
 
 _logger = logging.getLogger(__name__)
 
 _PII_EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 _PII_PHONE_RE = re.compile(r"\+?[0-9][0-9\-\s]{7,}")
-
-
-def _cache_key(
-    *,
-    min_lat: float,
-    max_lat: float,
-    min_lng: float,
-    max_lng: float,
-    since_hours: int,
-    window_minutes: int,
-    mode: str | None,
-    limit: int,
-) -> str:
-    payload = {
-        "min_lat": round(min_lat, 5),
-        "max_lat": round(max_lat, 5),
-        "min_lng": round(min_lng, 5),
-        "max_lng": round(max_lng, 5),
-        "since_hours": int(since_hours),
-        "window_minutes": int(window_minutes),
-        "mode": str(mode or "*"),
-        "limit": int(limit),
-    }
-    digest = hashlib.sha256(
-        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    ).hexdigest()
-    return f"map:heat:traffic:{digest}"
-
-
-async def _get_cached(cache_key: str) -> dict[str, Any] | None:
-    client = from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        raw = await client.get(cache_key)
-    except RedisError:
-        incr_map_heat_cache_event(outcome="redis_error")
-        return None
-    finally:
-        with suppress(Exception):
-            await client.aclose()
-
-    if not raw:
-        incr_map_heat_cache_event(outcome="miss")
-        return None
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        incr_map_heat_cache_event(outcome="decode_error")
-        return None
-    if not isinstance(payload, dict):
-        incr_map_heat_cache_event(outcome="decode_error")
-        return None
-
-    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-    payload["meta"] = {
-        **meta,
-        "cached": True,
-    }
-    incr_map_heat_cache_event(outcome="hit")
-    return payload
-
-
-async def _set_cached(cache_key: str, payload: dict[str, Any]) -> None:
-    client = from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        await client.set(
-            cache_key,
-            json.dumps(payload, separators=(",", ":"), sort_keys=True),
-            ex=max(30, int(settings.MAP_HEAT_CACHE_TTL_SECONDS)),
-        )
-        incr_map_heat_cache_event(outcome="store_ok")
-    except RedisError:
-        incr_map_heat_cache_event(outcome="store_error")
-        return
-    finally:
-        with suppress(Exception):
-            await client.aclose()
 
 
 async def compute_public_traffic_heat(
@@ -123,7 +47,7 @@ async def compute_public_traffic_heat(
     k_min = max(1, int(settings.GPS_PUBLIC_K_ANONYMITY_MIN))
     min_contributors = max(1, int(settings.GPS_PUBLIC_MIN_CONTRIBUTORS))
 
-    cache_key = _cache_key(
+    cache_key = _traffic_cache_key_v2(
         min_lat=min_lat,
         max_lat=max_lat,
         min_lng=min_lng,
@@ -133,7 +57,7 @@ async def compute_public_traffic_heat(
         mode=mode,
         limit=limit,
     )
-    cached = await _get_cached(cache_key)
+    cached = await _traffic_get_cached_v2(cache_key)
     if cached is not None:
         return cached
 
@@ -230,7 +154,7 @@ async def compute_public_traffic_heat(
             },
         },
     }
-    await _set_cached(cache_key, output)
+    await _traffic_set_cached_v2(cache_key, output)
     return output
 
 

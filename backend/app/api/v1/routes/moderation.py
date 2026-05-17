@@ -11,6 +11,7 @@ from app.core.deps import require_role
 from app.core.exceptions import AppError
 from app.core.responses import ErrorCode, ApiResponse
 from app.services.alerts_service import create_alert_for_contribution
+from app.services.contribution_quality_service import HIGH_SPAM_RISK_REVIEW_THRESHOLD
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/moderation", tags=["moderation"])
@@ -37,6 +38,26 @@ class QueueItem(BaseModel):
     category: str
     status: str
     submitted_at: str
+    spam_risk: float | None = None
+    priority: dict
+
+
+MODERATION_REVIEW_STATUSES = {
+    ContributionStatus.submitted,
+    ContributionStatus.human_review,
+}
+
+
+def _queue_priority(contribution: Contribution) -> dict:
+    score = 0.0
+    reasons: list[str] = []
+    if contribution.status == ContributionStatus.human_review:
+        score += 100.0
+        reasons.append("human_review")
+    if float(contribution.spam_risk or 0.0) >= HIGH_SPAM_RISK_REVIEW_THRESHOLD:
+        score += 60.0
+        reasons.append("high_spam_risk")
+    return {"score": round(score, 3), "reasons": reasons}
 
 
 @router.get("/queue", response_model=ApiResponse[dict])
@@ -49,9 +70,9 @@ async def get_queue(
 ):
     stmt = (
         select(Contribution)
-        .where(Contribution.status == ContributionStatus.submitted)
+        .where(Contribution.status.in_([status.value for status in MODERATION_REVIEW_STATUSES]))
         .order_by(Contribution.created_at)
-        .limit(limit)
+        .limit(max(limit * 4, limit))
     )
     if category:
         stmt = stmt.where(Contribution.category == category)
@@ -59,6 +80,10 @@ async def get_queue(
         stmt = stmt.where(Contribution.id > uuid.UUID(cursor))
 
     rows = (await db.execute(stmt)).scalars().all()
+    rows = sorted(
+        rows,
+        key=lambda row: (-float(_queue_priority(row)["score"]), row.created_at, row.id),
+    )[:limit]
     items = [
         QueueItem(
             contribution_id=str(r.id),
@@ -66,6 +91,8 @@ async def get_queue(
             category=r.category,
             status=r.status.value,
             submitted_at=r.updated_at.isoformat(),
+            spam_risk=r.spam_risk,
+            priority=_queue_priority(r),
         ).model_dump()
         for r in rows
     ]

@@ -57,12 +57,14 @@ TABLES_TO_TRUNCATE = (
     "gps_traces_matched",
     "gps_traces_raw",
     "audit_logs",
+    "user_restrictions",
     "alert_events",
     "alert_subscriptions",
     "feedback_events",
     "ai_enrichments",
     "moderation_decisions",
     "contributions",
+    "osm_features",
     "users",
 )
 
@@ -71,7 +73,22 @@ async def _truncate_tables() -> None:
     dsn = settings.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
     conn = await asyncpg.connect(dsn)
     try:
-        await conn.execute(f"TRUNCATE TABLE {', '.join(TABLES_TO_TRUNCATE)} RESTART IDENTITY CASCADE")
+        rows = await conn.fetch(
+            """
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_schema = 'public'
+              AND table_name = ANY($1::text[])
+            ORDER BY table_name
+            """,
+            list(TABLES_TO_TRUNCATE),
+        )
+        existing_tables = [row["table_name"] for row in rows]
+        if not existing_tables:
+            return
+        await conn.execute(
+            f"TRUNCATE TABLE {', '.join(existing_tables)} RESTART IDENTITY CASCADE"
+        )
     finally:
         await conn.close()
 

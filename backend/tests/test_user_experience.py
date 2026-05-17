@@ -1,11 +1,89 @@
 """Tests for notifications, dashboard, smart search, favorite routes."""
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 
-from tests.utils import auth_headers, login_user, register_user
+import asyncpg
+
+from app.core.config import settings
+from app.models.user import UserRole
+from tests.utils import auth_headers, create_user_in_db, login_user, register_user
 
 from app.services.smart_search_service import _time_slot
+
+
+def _seed_abuse_observability_rows(*, actor_id: str) -> str:
+    async def _seed() -> str:
+        dsn = settings.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
+        conn = await asyncpg.connect(dsn)
+        contribution_id = uuid.uuid4()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO audit_logs (
+                    id,
+                    actor_id,
+                    action,
+                    resource_type,
+                    resource_id,
+                    payload,
+                    created_at
+                ) VALUES (
+                    $1,
+                    $2,
+                    'contribution.cooldown.rate_limited',
+                    'user',
+                    $3,
+                    $4::jsonb,
+                    timezone('utc', now())
+                )
+                """,
+                uuid.uuid4(),
+                uuid.UUID(actor_id),
+                actor_id,
+                json.dumps({"trust_score": 0.2, "suspicious_count": 3}),
+            )
+            await conn.execute(
+                """
+                INSERT INTO contributions (
+                    id,
+                    author_id,
+                    title,
+                    body,
+                    category,
+                    status,
+                    lat,
+                    lng,
+                    media_refs,
+                    spam_risk,
+                    created_at,
+                    updated_at
+                ) VALUES (
+                    $1,
+                    $2,
+                    'Suspicious dashboard item',
+                    'Needs review',
+                    'incident',
+                    'human_review'::contributionstatus,
+                    6.37,
+                    2.43,
+                    $3::text[],
+                    0.8,
+                    timezone('utc', now()),
+                    timezone('utc', now())
+                )
+                """,
+                contribution_id,
+                uuid.UUID(actor_id),
+                [],
+            )
+        finally:
+            await conn.close()
+        return str(contribution_id)
+
+    return asyncio.run(_seed())
 
 
 # ── Smart Search ─────────────────────────────────────────────────────
@@ -154,6 +232,47 @@ class TestDashboard:
         assert data["contributions"]["total"] == 0
         assert data["xp"]["total_xp"] == 0
         assert data["xp"]["level"] == 1
+
+    def test_abuse_overview_requires_auth(self, client):
+        resp = client.get("/v1/dashboard/abuse")
+        assert resp.status_code == 401
+
+    def test_abuse_overview_requires_moderator_or_admin(self, client):
+        register_user(client, email="dash-abuse-user@test.com", password="Password123")
+        tokens = login_user(client, email="dash-abuse-user@test.com", password="Password123")
+
+        resp = client.get("/v1/dashboard/abuse", headers=auth_headers(tokens["access_token"]))
+        assert resp.status_code == 403
+
+    def test_abuse_overview_returns_audit_and_suspect_contributions(self, client):
+        actor_id = create_user_in_db(email="dash-abuse-actor@test.com", password="Password123")
+        contribution_id = _seed_abuse_observability_rows(actor_id=actor_id)
+        create_user_in_db(email="dash-abuse-moderator@test.com", password="Password123", role=UserRole.moderator)
+        moderator_tokens = login_user(client, email="dash-abuse-moderator@test.com", password="Password123")
+
+        resp = client.get("/v1/dashboard/abuse", headers=auth_headers(moderator_tokens["access_token"]))
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+
+        assert data["abuse_events"]
+        assert data["abuse_events"][0]["action"] == "contribution.cooldown.rate_limited"
+        assert data["abuse_events"][0]["payload"]["suspicious_count"] == 3
+
+        suspect_ids = {item["id"] for item in data["suspect_contributions"]}
+        assert contribution_id in suspect_ids
+        suspect = next(item for item in data["suspect_contributions"] if item["id"] == contribution_id)
+        assert "human_review" in suspect["reasons"]
+        assert "high_spam_risk" in suspect["reasons"]
+        assert suspect["lat"] == 6.37
+        assert suspect["lng"] == 2.43
+
+        categories = {item["category"]: item["count"] for item in data["aggregates"]["by_category"]}
+        assert categories["incident"] == 1
+
+        zones = {item["zone_key"]: item for item in data["aggregates"]["by_zone"]}
+        assert "6.37:2.43" in zones
+        assert zones["6.37:2.43"]["count"] == 1
+        assert zones["6.37:2.43"]["max_spam_risk"] == 0.8
 
 
 # ── Favorite Routes ──────────────────────────────────────────────────

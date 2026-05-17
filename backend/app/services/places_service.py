@@ -8,14 +8,11 @@ import json
 import re
 import unicodedata
 import uuid
-from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, urlparse
 
 import httpx
-from redis.asyncio import from_url
-from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +23,12 @@ from app.core.responses import ErrorCode
 from app.models.contribution import Contribution, ContributionStatus
 from app.models.events import AuditLog, PlaceContributionMissionV1
 from app.models.osm import OsmFeature
-from app.models.privacy import PlaceSearchHistoryV1, PlacesCacheV1, SavedPlaceV1
+from app.models.privacy import PlaceSearchHistoryV1, SavedPlaceV1
+from app.services.places_cache import cache_key as _cache_key
+from app.services.places_cache import get_hot_cache as _get_hot_cache
+from app.services.places_cache import get_warm_cache as _get_warm_cache
+from app.services.places_cache import set_hot_cache as _set_hot_cache
+from app.services.places_cache import set_warm_cache as _set_warm_cache
 
 
 WIKIMEDIA_PROXY_ALLOWED_HOSTS = {
@@ -58,59 +60,6 @@ def _haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     delta_lambda = math.radians(lng2 - lng1)
     a = math.sin(delta_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
     return earth_radius * (2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a)))
-
-
-def _cache_key(kind: str, payload: dict[str, Any]) -> str:
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return f"places:{kind}:{digest}"
-
-
-async def _get_hot_cache(cache_key: str) -> dict[str, Any] | None:
-    client = from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        raw = await client.get(cache_key)
-    except RedisError:
-        return None
-    finally:
-        with suppress(Exception):
-            await client.aclose()
-
-    if not raw:
-        return None
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-async def _set_hot_cache(cache_key: str, payload: dict[str, Any]) -> None:
-    client = from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        await client.set(cache_key, json.dumps(payload, sort_keys=True, separators=(",", ":")), ex=180)
-    except RedisError:
-        return
-    finally:
-        with suppress(Exception):
-            await client.aclose()
-
-
-async def _get_warm_cache(db: AsyncSession, cache_key: str) -> dict[str, Any] | None:
-    row = await db.get(PlacesCacheV1, cache_key)
-    if row is None:
-        return None
-    if ensure_utc(row.expires_at) < datetime.now(timezone.utc):
-        await db.delete(row)
-        await db.commit()
-        return None
-    return row.payload if isinstance(row.payload, dict) else None
-
-
-async def _set_warm_cache(db: AsyncSession, cache_key: str, payload: dict[str, Any], ttl_seconds: int = 180) -> None:
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(30, int(ttl_seconds)))
-    row = PlacesCacheV1(cache_key=cache_key, payload=payload, expires_at=expires_at)
-    await db.merge(row)
-    await db.commit()
 
 
 def _place_source_place_id(*, source: str, identifier: str) -> str:

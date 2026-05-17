@@ -42,6 +42,7 @@ from app.models.spatial_context import (
     RouteContextFeatureV1,
     NavigationCueV1,
 )
+from app.models.restrictions import UserRestriction
 
 __all__ = [
     "User", "UserRole",
@@ -56,4 +57,5 @@ __all__ = [
     "PlaceSearchHistoryV1", "SavedPlaceV1", "NavigationSessionV1", "NavigationEventV1", "PlacesCacheV1",
     "PublicMobilityTileV2", "PublicZoneLabelStatus", "PublicZoneLabelV1",
     "RouteContextV1", "RouteContextSegmentV1", "RouteContextFeatureV1", "NavigationCueV1",
+    "UserRestriction",
 ]

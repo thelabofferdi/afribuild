@@ -55,6 +55,16 @@ class PublicContributionOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ContributionStatusOut(BaseModel):
+    id: str
+    status: str
+    is_owner: bool
+    is_public: bool
+    can_submit: bool
+    can_view_detail: bool
+    next_action: str | None = None
+
+
 class VoiceReportRequest(BaseModel):
     audio_url: str
     lang: str = "fon"

@@ -14,17 +14,26 @@ from app.schemas.contribution import (
     ContributionCreate,
     ContributionDraftReportOut,
     ContributionOut,
+    ContributionStatusOut,
     PublicContributionOut,
-    GeoHint,
     PhotoReportRequest,
     ReportConfirmedFields,
-    ReportSuggestedFields,
     VoiceReportRequest,
 )
 from app.core.deps import get_current_user
 from app.core.exceptions import AppError
 from app.core.responses import ErrorCode, ApiResponse
 from app.schemas.contribution import ExpressReportRequest
+from app.services.contribution_reporting_service import (
+    build_suggested_fields as _build_suggested_fields,
+    normalize_category as _normalize_category,
+)
+from app.services.contribution_quality_service import (
+    apply_initial_duplicate_risk,
+    enforce_suspicious_author_cooldown,
+    requires_human_review,
+)
+from app.services.contribution_quality_service import is_public_contribution_fresh
 from app.services.ai_pipeline import (
     analyze_photo_vision,
     extract_photo_report,
@@ -59,10 +68,15 @@ async def create_contribution(
     # Idempotency: return existing if same key
     if idempotency_key:
         existing = (await db.execute(
-            select(Contribution).where(Contribution.idempotency_key == idempotency_key)
+            select(Contribution).where(
+                Contribution.idempotency_key == idempotency_key,
+                Contribution.author_id == user.id,
+            )
         )).scalar_one_or_none()
         if existing:
             return ApiResponse(data=_out(existing))
+
+    await enforce_suspicious_author_cooldown(db, user)
 
     contribution = Contribution(
         id=uuid.uuid4(),
@@ -75,7 +89,19 @@ async def create_contribution(
         media_refs=body.media_refs,
         idempotency_key=idempotency_key,
     )
+    duplicate_risk = await apply_initial_duplicate_risk(db, contribution)
     db.add(contribution)
+    if duplicate_risk:
+        db.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                actor_id=user.id,
+                action="contribution.duplicate_risk.detected",
+                resource_type="contribution",
+                resource_id=str(contribution.id),
+                payload=duplicate_risk,
+            )
+        )
     await db.commit()
     await db.refresh(contribution)
     return ApiResponse(data=_out(contribution))
@@ -89,6 +115,8 @@ async def create_voice_report(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await enforce_suspicious_author_cooldown(db, user)
+
     transcript = ""
     provider_status = "ok"
     missing_fields: set[str] = set()
@@ -172,6 +200,8 @@ async def create_photo_report(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await enforce_suspicious_author_cooldown(db, user)
+
     provider_status = "ok"
     extracted: dict = {}
     try:
@@ -247,7 +277,11 @@ async def submit_contribution(
     contribution = await _get_owned(contribution_id, user, db)
     if contribution.status != ContributionStatus.draft:
         raise AppError(ErrorCode.CONFLICT, "Only draft contributions can be submitted")
-    contribution.status = ContributionStatus.submitted
+    contribution.status = (
+        ContributionStatus.human_review
+        if requires_human_review(contribution, author_trust_score=user.trust_score)
+        else ContributionStatus.submitted
+    )
     await db.commit()
     await db.refresh(contribution)
     return ApiResponse(data=_out(contribution))
@@ -311,10 +345,31 @@ async def get_public_contribution(
     db: AsyncSession = Depends(get_db),
 ):
     contribution: Contribution | None = await db.get(Contribution, contribution_id)
-    if not contribution or contribution.status != ContributionStatus.published:
+    if not contribution or not is_public_contribution_fresh(contribution):
         raise AppError(ErrorCode.NOT_FOUND, "Contribution not found")
 
     return ApiResponse(data=_out_public(contribution))
+
+
+@router.get("/{contribution_id}/status", response_model=ApiResponse[ContributionStatusOut])
+async def get_contribution_status(
+    contribution_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    contribution: Contribution | None = await db.get(Contribution, contribution_id)
+    if not contribution:
+        raise AppError(ErrorCode.NOT_FOUND, "Contribution not found")
+
+    from app.models.user import UserRole
+
+    is_owner = contribution.author_id == user.id
+    is_public = is_public_contribution_fresh(contribution)
+    can_view_private_status = is_owner or user.role in {UserRole.moderator, UserRole.admin}
+    if not is_public and not can_view_private_status:
+        raise AppError(ErrorCode.NOT_FOUND, "Contribution not found")
+
+    return ApiResponse(data=_status_out(contribution, is_owner=is_owner))
 
 
 @router.get("/{contribution_id}", response_model=ApiResponse[ContributionOut])
@@ -371,63 +426,25 @@ def _out_public(c: Contribution) -> PublicContributionOut:
     )
 
 
-def _normalize_category(value: str | None) -> str:
-    raw = (value or "other").strip().lower()
-    return raw[:100] if raw else "other"
-
-
-def _build_suggested_fields(
-    extracted: dict,
-    *,
-    fallback_summary: str,
-    provider_status: str,
-    extra_missing: set[str] | None = None,
-) -> ReportSuggestedFields:
-    inferred = extracted.get("inferred_location") or {}
-    missing = {
-        str(item).strip()
-        for item in (extracted.get("missing_fields") or [])
-        if str(item).strip()
+def _status_out(c: Contribution, *, is_owner: bool) -> ContributionStatusOut:
+    next_action_by_status = {
+        ContributionStatus.draft: "submit",
+        ContributionStatus.submitted: "await_review",
+        ContributionStatus.auto_screened: "await_auto_publish_or_review",
+        ContributionStatus.human_review: "await_moderation",
+        ContributionStatus.ai_enriched: "await_review",
+        ContributionStatus.published: "visible_publicly",
+        ContributionStatus.rejected: "revise_or_create_new",
     }
-    if extra_missing:
-        missing.update(extra_missing)
-
-    confidence_raw = extracted.get("confidence")
-    try:
-        confidence = float(confidence_raw)
-    except (TypeError, ValueError):
-        confidence = 0.3 if provider_status == "degraded" else 0.5
-    confidence = max(0.0, min(1.0, confidence))
-
-    normalized_provider_status = provider_status if provider_status in {"ok", "degraded", "not_used"} else "degraded"
-
-    inferred_lat = _safe_float(inferred.get("lat"))
-    inferred_lng = _safe_float(inferred.get("lng"))
-
-    raw_severity = str(extracted.get("severity") or "unknown").strip().lower()
-    severity = raw_severity if raw_severity in {"low", "medium", "high", "unknown"} else "unknown"
-
-    return ReportSuggestedFields(
-        incident_type=str(extracted.get("incident_type") or extracted.get("category") or "unknown"),
-        severity=severity,
-        summary=str(extracted.get("summary") or fallback_summary or "Information a confirmer"),
-        inferred_lat=inferred_lat,
-        inferred_lng=inferred_lng,
-        geo_hint=GeoHint(lat=inferred_lat, lng=inferred_lng),
-        confidence_score=confidence,
-        confidence=confidence,
-        missing_fields=sorted(missing),
-        provider_status=normalized_provider_status,
+    return ContributionStatusOut(
+        id=str(c.id),
+        status=c.status.value,
+        is_owner=is_owner,
+        is_public=c.status == ContributionStatus.published,
+        can_submit=is_owner and c.status == ContributionStatus.draft,
+        can_view_detail=is_owner or c.status == ContributionStatus.published,
+        next_action=next_action_by_status.get(c.status),
     )
-
-
-def _safe_float(value) -> float | None:
-    try:
-        if value is None:
-            return None
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 async def _get_owned(contribution_id: uuid.UUID, user: User, db: AsyncSession) -> Contribution:
@@ -447,6 +464,8 @@ async def create_express_report(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await enforce_suspicious_author_cooldown(db, user)
+
     """
     Signalement express 1-tap : position + note vocale et/ou photo optionnelle.
     Créé directement en statut auto_screened (bypass du draft).
@@ -489,6 +508,8 @@ async def create_express_report(
         lng=body.lng,
         media_refs=media_refs,
     )
+    if requires_human_review(contribution, author_trust_score=user.trust_score):
+        contribution.status = ContributionStatus.human_review
     db.add(contribution)
     db.add(AuditLog(
         id=uuid.uuid4(),

@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.routes.contributions import _build_suggested_fields, _normalize_category, _out
-from app.core.deps import get_current_user
+from app.core.deps import get_optional_current_user
 from app.core.exceptions import AppError
 from app.core.limiter import limiter
 from app.core.responses import ApiResponse, ErrorCode
@@ -15,6 +15,7 @@ from app.models.events import AuditLog
 from app.models.user import User
 from app.schemas.contribution import ContributeOut, ContributeRequest, ReportConfirmedFields
 from app.services.ai_pipeline import extract_photo_report, extract_voice_report, transcribe_audio
+from app.services.contribution_quality_service import apply_initial_duplicate_risk, enforce_suspicious_author_cooldown
 
 router = APIRouter(prefix="/contribute", tags=["contributions"])
 
@@ -25,15 +26,19 @@ async def unified_contribute(
     request: Request,
     body: ContributeRequest,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
-    user: User = Depends(get_current_user),
+    user: User | None = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     _ = request
 
-    if idempotency_key:
+    # Check idempotency only for authenticated users
+    if idempotency_key and user:
         existing = (
             await db.execute(
-                select(Contribution).where(Contribution.idempotency_key == idempotency_key)
+                select(Contribution).where(
+                    Contribution.idempotency_key == idempotency_key,
+                    Contribution.author_id == user.id,
+                )
             )
         ).scalar_one_or_none()
         if existing:
@@ -44,6 +49,10 @@ async def unified_contribute(
                     idempotency_replayed=True,
                 )
             )
+
+    # Enforce cooldown only for authenticated users
+    if user:
+        await enforce_suspicious_author_cooldown(db, user)
 
     if body.kind == "text":
         return await _create_text(body, user, db, idempotency_key)
@@ -57,7 +66,7 @@ async def unified_contribute(
 
 async def _create_text(
     body: ContributeRequest,
-    user: User,
+    user: User | None,
     db: AsyncSession,
     idempotency_key: str | None,
 ):
@@ -74,7 +83,7 @@ async def _create_text(
 
     contribution = Contribution(
         id=uuid.uuid4(),
-        author_id=user.id,
+        author_id=user.id if user else None,
         title=title[:500],
         body=content,
         category=_normalize_category(category),
@@ -84,17 +93,21 @@ async def _create_text(
         idempotency_key=idempotency_key,
         status=ContributionStatus.draft,
     )
+    duplicate_risk = await apply_initial_duplicate_risk(db, contribution)
     db.add(contribution)
-    db.add(
-        AuditLog(
-            id=uuid.uuid4(),
-            actor_id=user.id,
-            action="contribution.unified.text.created",
-            resource_type="contribution",
-            resource_id=str(contribution.id),
-            payload={"kind": "text"},
+    
+    # Only create audit log for authenticated users
+    if user:
+        db.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                actor_id=user.id,
+                action="contribution.unified.text.created",
+                resource_type="contribution",
+                resource_id=str(contribution.id),
+                payload={"kind": "text", "duplicate_risk": duplicate_risk},
+            )
         )
-    )
 
     await db.commit()
     await db.refresh(contribution)
@@ -116,7 +129,7 @@ async def _create_text(
 
 async def _create_voice(
     body: ContributeRequest,
-    user: User,
+    user: User | None,
     db: AsyncSession,
     idempotency_key: str | None,
 ):
@@ -162,7 +175,7 @@ async def _create_voice(
 
     contribution = Contribution(
         id=uuid.uuid4(),
-        author_id=user.id,
+        author_id=user.id if user else None,
         title=suggested.summary[:500],
         body=transcript.strip() or "Transcription indisponible. Validation utilisateur requise.",
         category=category,
@@ -172,6 +185,7 @@ async def _create_voice(
         idempotency_key=idempotency_key,
         status=ContributionStatus.draft,
     )
+    duplicate_risk = await apply_initial_duplicate_risk(db, contribution)
     db.add(contribution)
 
     confirmed = ReportConfirmedFields(
@@ -180,20 +194,23 @@ async def _create_voice(
         lng=body.lng,
     )
 
-    db.add(
-        AuditLog(
-            id=uuid.uuid4(),
-            actor_id=user.id,
-            action="contribution.unified.voice.created",
-            resource_type="contribution",
-            resource_id=str(contribution.id),
-            payload={
-                "kind": "voice",
-                "suggested": suggested.model_dump(),
-                "confirmed": confirmed.model_dump(),
-            },
+    # Only create audit log for authenticated users
+    if user:
+        db.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                actor_id=user.id,
+                action="contribution.unified.voice.created",
+                resource_type="contribution",
+                resource_id=str(contribution.id),
+                payload={
+                    "kind": "voice",
+                    "suggested": suggested.model_dump(),
+                    "confirmed": confirmed.model_dump(),
+                    "duplicate_risk": duplicate_risk,
+                },
+            )
         )
-    )
 
     await db.commit()
     await db.refresh(contribution)
@@ -210,7 +227,7 @@ async def _create_voice(
 
 async def _create_photo(
     body: ContributeRequest,
-    user: User,
+    user: User | None,
     db: AsyncSession,
     idempotency_key: str | None,
 ):
@@ -246,7 +263,7 @@ async def _create_photo(
 
     contribution = Contribution(
         id=uuid.uuid4(),
-        author_id=user.id,
+        author_id=user.id if user else None,
         title=suggested.summary[:500],
         body=body.note or "Analyse photo proposee. Validation utilisateur requise.",
         category=category,
@@ -256,6 +273,7 @@ async def _create_photo(
         idempotency_key=idempotency_key,
         status=ContributionStatus.draft,
     )
+    duplicate_risk = await apply_initial_duplicate_risk(db, contribution)
     db.add(contribution)
 
     confirmed = ReportConfirmedFields(
@@ -264,20 +282,23 @@ async def _create_photo(
         lng=body.lng,
     )
 
-    db.add(
-        AuditLog(
-            id=uuid.uuid4(),
-            actor_id=user.id,
-            action="contribution.unified.photo.created",
-            resource_type="contribution",
-            resource_id=str(contribution.id),
-            payload={
-                "kind": "photo",
-                "suggested": suggested.model_dump(),
-                "confirmed": confirmed.model_dump(),
-            },
+    # Only create audit log for authenticated users
+    if user:
+        db.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                actor_id=user.id,
+                action="contribution.unified.photo.created",
+                resource_type="contribution",
+                resource_id=str(contribution.id),
+                payload={
+                    "kind": "photo",
+                    "suggested": suggested.model_dump(),
+                    "confirmed": confirmed.model_dump(),
+                    "duplicate_risk": duplicate_risk,
+                },
+            )
         )
-    )
 
     await db.commit()
     await db.refresh(contribution)

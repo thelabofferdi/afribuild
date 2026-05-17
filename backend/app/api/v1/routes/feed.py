@@ -13,6 +13,7 @@ from app.core.deps import get_optional_current_user
 from app.db.session import AsyncSessionLocal, get_db
 from app.models.contribution import Contribution, ContributionStatus
 from app.models.user import User
+from app.services.contribution_quality_service import public_contribution_cutoff
 
 router = APIRouter(prefix="/feed", tags=["feed"])
 
@@ -64,6 +65,7 @@ async def get_feed(
         .where(
             Contribution.status == ContributionStatus.published,
             Contribution.published_at.is_not(None),
+            Contribution.published_at >= public_contribution_cutoff(),
         )
         .order_by(Contribution.published_at.desc(), Contribution.id.desc())
         .limit(limit)
@@ -133,6 +135,7 @@ async def get_feed_viewport(
         .where(
             Contribution.status == ContributionStatus.published,
             Contribution.published_at.is_not(None),
+            Contribution.published_at >= public_contribution_cutoff(),
             Contribution.lat.is_not(None),
             Contribution.lng.is_not(None),
             Contribution.lat.between(min_lat, max_lat),
@@ -199,6 +202,7 @@ async def feed_viewport_ws(
                 .where(
                     Contribution.status == ContributionStatus.published,
                     Contribution.published_at.is_not(None),
+                    Contribution.published_at >= public_contribution_cutoff(),
                     Contribution.lat.is_not(None),
                     Contribution.lng.is_not(None),
                     Contribution.lat.between(min_lat, max_lat),

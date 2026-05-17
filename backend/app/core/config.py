@@ -1,4 +1,37 @@
+from dataclasses import dataclass
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+@dataclass(frozen=True, slots=True)
+class RoutingConfig:
+    provider_url: str
+    provider_timeout_seconds: float
+    cache_ttl_seconds: int
+    incident_lookback_hours: int
+    bbox_margin_degrees: float
+
+
+@dataclass(frozen=True, slots=True)
+class SpatialContextConfig:
+    enabled: bool
+    version: str
+    cache_ttl_seconds: int
+    corridor_radius_m: int
+    max_features: int
+    max_segments: int
+    prewarm_ahead_segments: int
+    cue_min_confidence: float
+    live_ws_poll_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class MapPublicConfig:
+    cache_ttl_seconds: int
+    heat_max_points: int
+    gps_public_k_anonymity_min: int
+    gps_public_min_contributors: int
+    gps_public_min_window_minutes: int
 
 
 class Settings(BaseSettings):
@@ -48,6 +81,8 @@ class Settings(BaseSettings):
     PLACE_IMAGES_FETCH_TIMEOUT_SECONDS: float = 6.0
 
     ALERTS_WS_POLL_INTERVAL_SECONDS: float = 1.0
+    PARTNER_API_KEYS: str = ""
+    PARTNER_DAILY_QUOTA: int = 1000
 
     CORS_ALLOW_ORIGINS: list[str] = [
         "http://localhost:19006",
@@ -89,6 +124,8 @@ class Settings(BaseSettings):
     RISK_ZONE_CACHE_TTL_SECONDS: int = 180
     MAP_HEAT_CACHE_TTL_SECONDS: int = 180
     MAP_HEAT_MAX_POINTS: int = 30000
+
+    CONTRIBUTION_PUBLIC_TTL_HOURS: int = 24
 
     GPS_PUBLIC_K_ANONYMITY_MIN: int = 5
     GPS_PUBLIC_MIN_CONTRIBUTORS: int = 1
@@ -136,6 +173,40 @@ class Settings(BaseSettings):
     OPENWEATHERMAP_API_KEY: str = ""
     OPENWEATHERMAP_TIMEOUT_SECONDS: float = 3.0
     WEATHER_CACHE_TTL_SECONDS: int = 600
+
+    @property
+    def routing(self) -> RoutingConfig:
+        return RoutingConfig(
+            provider_url=self.ROUTING_PROVIDER_URL,
+            provider_timeout_seconds=self.ROUTING_PROVIDER_TIMEOUT_SECONDS,
+            cache_ttl_seconds=self.ROUTING_CACHE_TTL_SECONDS,
+            incident_lookback_hours=self.ROUTING_INCIDENT_LOOKBACK_HOURS,
+            bbox_margin_degrees=self.ROUTING_BBOX_MARGIN_DEGREES,
+        )
+
+    @property
+    def spatial_context(self) -> SpatialContextConfig:
+        return SpatialContextConfig(
+            enabled=self.SPATIAL_CONTEXT_ENGINE_ENABLED,
+            version=self.SPATIAL_CONTEXT_ENGINE_VERSION,
+            cache_ttl_seconds=self.SPATIAL_CONTEXT_CACHE_TTL_SECONDS,
+            corridor_radius_m=self.SPATIAL_CONTEXT_CORRIDOR_RADIUS_M,
+            max_features=self.SPATIAL_CONTEXT_MAX_FEATURES,
+            max_segments=self.SPATIAL_CONTEXT_MAX_SEGMENTS,
+            prewarm_ahead_segments=self.SPATIAL_CONTEXT_PREWARM_AHEAD_SEGMENTS,
+            cue_min_confidence=self.SPATIAL_CONTEXT_CUE_MIN_CONFIDENCE,
+            live_ws_poll_seconds=self.SPATIAL_CONTEXT_LIVE_WS_POLL_SECONDS,
+        )
+
+    @property
+    def map_public(self) -> MapPublicConfig:
+        return MapPublicConfig(
+            cache_ttl_seconds=self.MAP_HEAT_CACHE_TTL_SECONDS,
+            heat_max_points=self.MAP_HEAT_MAX_POINTS,
+            gps_public_k_anonymity_min=self.GPS_PUBLIC_K_ANONYMITY_MIN,
+            gps_public_min_contributors=self.GPS_PUBLIC_MIN_CONTRIBUTORS,
+            gps_public_min_window_minutes=self.GPS_PUBLIC_MIN_WINDOW_MINUTES,
+        )
 
 
 settings = Settings()

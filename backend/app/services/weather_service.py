@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-import hashlib
-import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.weather import WeatherRouteCache
+from app.services.weather_cache import cache_weather as _cache_weather
+from app.services.weather_cache import get_cached_weather as _get_cached_weather
 
 WEATHER_PENALTY_FACTORS: dict[str, float] = {
     "Thunderstorm": 0.45,
@@ -27,11 +25,6 @@ WEATHER_PENALTY_FACTORS: dict[str, float] = {
 
 FLOOD_RISK_RAIN_THRESHOLD_MM = 10.0
 POOR_VISIBILITY_THRESHOLD_M = 1000.0
-
-
-def _weather_cache_key(lat: float, lng: float) -> str:
-    rounded = f"{round(lat, 2)}:{round(lng, 2)}"
-    return hashlib.sha256(rounded.encode()).hexdigest()[:32]
 
 
 async def fetch_current_weather(
@@ -204,70 +197,10 @@ def _route_recommendation(penalty: float, alerts: list[str]) -> str:
     return "Conditions favorables pour votre trajet"
 
 
-async def _get_cached_weather(
-    db: AsyncSession, lat: float, lng: float
-) -> dict[str, Any] | None:
-    cache_key = _weather_cache_key(lat, lng)
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.WEATHER_CACHE_TTL_SECONDS)
-
-    stmt = select(WeatherRouteCache).where(
-        WeatherRouteCache.cache_key == cache_key,
-        WeatherRouteCache.fetched_at >= cutoff,
-    )
-    row = (await db.execute(stmt)).scalar_one_or_none()
-    if row is None:
-        return None
-
-    return {
-        "weather_main": row.weather_main,
-        "weather_description": row.weather_description,
-        "temp_celsius": row.temp_celsius,
-        "humidity_percent": row.humidity_percent,
-        "wind_speed_ms": row.wind_speed_ms,
-        "rain_1h_mm": row.rain_1h_mm,
-        "visibility_m": row.visibility_m,
-        "lat": lat,
-        "lng": lng,
-        "source": "cache",
-        "fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
-    }
-
-
-async def _cache_weather(
-    db: AsyncSession, lat: float, lng: float, weather: dict[str, Any]
-) -> None:
-    cache_key = _weather_cache_key(lat, lng)
-
-    existing = (
-        await db.execute(
-            select(WeatherRouteCache).where(WeatherRouteCache.cache_key == cache_key)
-        )
-    ).scalar_one_or_none()
-
-    if existing:
-        existing.weather_main = weather["weather_main"]
-        existing.weather_description = weather.get("weather_description", "")
-        existing.temp_celsius = weather.get("temp_celsius")
-        existing.humidity_percent = weather.get("humidity_percent")
-        existing.wind_speed_ms = weather.get("wind_speed_ms")
-        existing.rain_1h_mm = weather.get("rain_1h_mm", 0.0)
-        existing.visibility_m = weather.get("visibility_m")
-        existing.fetched_at = datetime.now(timezone.utc)
-    else:
-        row = WeatherRouteCache(
-            id=uuid.uuid4(),
-            cache_key=cache_key,
-            lat=lat,
-            lng=lng,
-            weather_main=weather["weather_main"],
-            weather_description=weather.get("weather_description", ""),
-            temp_celsius=weather.get("temp_celsius"),
-            humidity_percent=weather.get("humidity_percent"),
-            wind_speed_ms=weather.get("wind_speed_ms"),
-            rain_1h_mm=weather.get("rain_1h_mm", 0.0),
-            visibility_m=weather.get("visibility_m"),
-            fetched_at=datetime.now(timezone.utc),
-        )
-        db.add(row)
-
-    await db.flush()
+__all__ = [
+    "WEATHER_PENALTY_FACTORS",
+    "apply_weather_to_route_score",
+    "compute_weather_penalty",
+    "fetch_current_weather",
+    "get_route_weather_info",
+]

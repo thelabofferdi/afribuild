@@ -1,7 +1,8 @@
 import asyncio
 import uuid
+from datetime import datetime, timedelta, timezone
 
-from tests.utils import auth_headers, create_user_in_db, login_user, register_user
+from tests.utils import auth_headers, create_published_contribution, create_user_in_db, login_user, register_user
 
 from app.core.config import settings
 from app.models.contribution import ContributionStatus
@@ -59,7 +60,29 @@ def test_vote_confirm_on_contribution(client):
     assert data["vote"] == "confirm"
     assert data["verification"]["confirm_count"] == 1
     assert data["verification"]["deny_count"] == 0
+    assert data["verification"]["quality_score"] == 1.0
+    assert data["verification"]["spam_risk"] == 0.0
     assert "xp" in data
+
+
+def test_confirm_vote_increases_author_trust_score(client):
+    register_user(client, email="trust-confirm-author@test.com", password="Password123")
+    author_tokens = login_user(client, email="trust-confirm-author@test.com", password="Password123")
+    author = client.get("/v1/auth/me", headers=auth_headers(author_tokens["access_token"])).json()["data"]
+    contribution_id = _create_submitted_contribution(author["id"])
+
+    register_user(client, email="trust-confirm-voter@test.com", password="Password123")
+    voter_tokens = login_user(client, email="trust-confirm-voter@test.com", password="Password123")
+
+    resp = client.post(
+        "/v1/verification/vote",
+        headers=auth_headers(voter_tokens["access_token"]),
+        json={"contribution_id": contribution_id, "vote": "confirm"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    updated_author = client.get("/v1/auth/me", headers=auth_headers(author_tokens["access_token"])).json()["data"]
+    assert updated_author["trust_score"] == 0.52
 
 
 def test_vote_deny_on_contribution(client):
@@ -78,6 +101,28 @@ def test_vote_deny_on_contribution(client):
     data = resp.json()["data"]
     assert data["vote"] == "deny"
     assert data["verification"]["deny_count"] == 1
+    assert data["verification"]["quality_score"] == 0.0
+    assert data["verification"]["spam_risk"] == 1.0
+
+
+def test_deny_vote_decreases_author_trust_score(client):
+    register_user(client, email="trust-deny-author@test.com", password="Password123")
+    author_tokens = login_user(client, email="trust-deny-author@test.com", password="Password123")
+    author = client.get("/v1/auth/me", headers=auth_headers(author_tokens["access_token"])).json()["data"]
+    contribution_id = _create_submitted_contribution(author["id"])
+
+    register_user(client, email="trust-deny-voter@test.com", password="Password123")
+    voter_tokens = login_user(client, email="trust-deny-voter@test.com", password="Password123")
+
+    resp = client.post(
+        "/v1/verification/vote",
+        headers=auth_headers(voter_tokens["access_token"]),
+        json={"contribution_id": contribution_id, "vote": "deny"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    updated_author = client.get("/v1/auth/me", headers=auth_headers(author_tokens["access_token"])).json()["data"]
+    assert updated_author["trust_score"] == 0.49
 
 
 def test_cannot_vote_on_own_contribution(client):
@@ -141,6 +186,8 @@ def test_verification_status_endpoint(client):
     assert data["confirm_count"] == 1
     assert data["deny_count"] == 0
     assert "weighted_score" in data
+    assert data["quality_score"] == 1.0
+    assert data["spam_risk"] == 0.0
     assert "votes" in data
     assert len(data["votes"]) == 1
 
@@ -159,6 +206,53 @@ def test_verification_queue_excludes_own_and_voted(client):
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
     assert isinstance(data["items"], list)
+
+
+def test_verification_queue_includes_stale_published_contribution(client):
+    author_id = create_user_in_db(email="stale-queue-author@test.com", password="Password123")
+    stale_id = create_published_contribution(
+        author_id=author_id,
+        title="Stale queue contribution",
+        category="incident",
+        published_at=datetime.now(timezone.utc) - timedelta(hours=48),
+    )
+    register_user(client, email="stale-queue-voter@test.com", password="Password123")
+    voter_tokens = login_user(client, email="stale-queue-voter@test.com", password="Password123")
+
+    resp = client.get(
+        "/v1/verification/queue",
+        headers=auth_headers(voter_tokens["access_token"]),
+    )
+    assert resp.status_code == 200, resp.text
+    ids = {item["id"] for item in resp.json()["data"]["items"]}
+    assert stale_id in ids
+
+
+def test_confirm_vote_revalidates_stale_published_contribution(client):
+    author_id = create_user_in_db(email="stale-revalidate-author@test.com", password="Password123")
+    stale_id = create_published_contribution(
+        author_id=author_id,
+        title="Stale revalidation contribution",
+        category="incident",
+        published_at=datetime.now(timezone.utc) - timedelta(hours=48),
+    )
+    stale_public = client.get(f"/v1/contributions/public/{stale_id}")
+    assert stale_public.status_code == 404, stale_public.text
+
+    register_user(client, email="stale-revalidate-voter@test.com", password="Password123")
+    voter_tokens = login_user(client, email="stale-revalidate-voter@test.com", password="Password123")
+
+    vote_resp = client.post(
+        "/v1/verification/vote",
+        headers=auth_headers(voter_tokens["access_token"]),
+        json={"contribution_id": stale_id, "vote": "confirm"},
+    )
+    assert vote_resp.status_code == 200, vote_resp.text
+    assert vote_resp.json()["data"]["verification"]["revalidated"] is True
+
+    fresh_public = client.get(f"/v1/contributions/public/{stale_id}")
+    assert fresh_public.status_code == 200, fresh_public.text
+    assert fresh_public.json()["data"]["id"] == stale_id
 
 
 def test_verification_vote_requires_auth(client):

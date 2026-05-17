@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
@@ -12,6 +12,7 @@ from app.core.responses import ErrorCode
 from app.models.contribution import Contribution, ContributionStatus
 from app.models.user import User
 from app.models.verification import CommunityVote, VerificationSummary
+from app.services.contribution_quality_service import is_public_contribution_fresh, public_contribution_cutoff
 from app.services.gamification_service import XP_REWARDS, award_xp
 
 AUTO_PUBLISH_WEIGHTED_THRESHOLD = 3.0
@@ -19,6 +20,7 @@ AUTO_PUBLISH_MIN_CONFIRMS = 3
 TRUST_SCORE_CONFIRM_BONUS = 0.02
 TRUST_SCORE_DENY_PENALTY = 0.01
 TRUST_SCORE_GOOD_VOTE_BONUS = 0.005
+VERIFICATION_QUEUE_FETCH_LIMIT = 500
 MIN_TRUST_SCORE = 0.0
 MAX_TRUST_SCORE = 1.0
 
@@ -97,6 +99,8 @@ async def cast_vote(
         summary.deny_count = (summary.deny_count or 0) + 1
 
     summary.weighted_score = await _compute_weighted_score(db, contribution_id)
+    _apply_contribution_quality_scores(contribution, summary)
+    await _apply_author_trust_score(db, contribution, vote)
 
     xp_result = await award_xp(
         db,
@@ -108,6 +112,7 @@ async def cast_vote(
     )
 
     auto_published = False
+    revalidated = False
     if (
         summary.weighted_score >= AUTO_PUBLISH_WEIGHTED_THRESHOLD
         and summary.confirm_count >= AUTO_PUBLISH_MIN_CONFIRMS
@@ -132,6 +137,10 @@ async def cast_vote(
 
         await _reward_confirming_voters(db, contribution_id)
 
+    if vote == "confirm" and contribution.status == ContributionStatus.published and not is_public_contribution_fresh(contribution):
+        contribution.published_at = datetime.now(timezone.utc)
+        revalidated = True
+
     await db.flush()
 
     return {
@@ -141,7 +150,10 @@ async def cast_vote(
             "confirm_count": summary.confirm_count,
             "deny_count": summary.deny_count,
             "weighted_score": round(summary.weighted_score, 3),
+            "quality_score": contribution.quality_score,
+            "spam_risk": contribution.spam_risk,
             "auto_published": auto_published,
+            "revalidated": revalidated,
         },
         "xp": xp_result,
     }
@@ -166,6 +178,31 @@ async def _compute_weighted_score(
         else:
             score -= weight * 0.5
     return score
+
+
+def _apply_contribution_quality_scores(
+    contribution: Contribution,
+    summary: VerificationSummary,
+) -> None:
+    total_votes = int(summary.confirm_count or 0) + int(summary.deny_count or 0)
+    if total_votes <= 0:
+        return
+
+    contribution.quality_score = round(float(summary.confirm_count or 0) / total_votes, 3)
+    contribution.spam_risk = round(float(summary.deny_count or 0) / total_votes, 3)
+
+
+async def _apply_author_trust_score(
+    db: AsyncSession,
+    contribution: Contribution,
+    vote: str,
+) -> None:
+    author = await db.get(User, contribution.author_id)
+    if author is None:
+        return
+
+    delta = TRUST_SCORE_CONFIRM_BONUS if vote == "confirm" else -TRUST_SCORE_DENY_PENALTY
+    author.trust_score = round(_clamp_trust(float(author.trust_score or 0.0) + delta), 3)
 
 
 async def _reward_confirming_voters(
@@ -209,6 +246,8 @@ async def get_verification_status(
         "confirm_count": summary.confirm_count if summary else 0,
         "deny_count": summary.deny_count if summary else 0,
         "weighted_score": round(summary.weighted_score, 3) if summary else 0.0,
+        "quality_score": contribution.quality_score,
+        "spam_risk": contribution.spam_risk,
         "auto_published": summary.auto_published if summary else False,
         "threshold_to_publish": AUTO_PUBLISH_WEIGHTED_THRESHOLD,
         "min_confirms_to_publish": AUTO_PUBLISH_MIN_CONFIRMS,
@@ -233,9 +272,18 @@ async def get_contributions_needing_verification(
 ) -> list[dict[str, Any]]:
     stmt = (
         select(Contribution)
-        .where(Contribution.status.in_([s.value for s in VERIFIABLE_STATUSES]))
+        .where(
+            or_(
+                Contribution.status.in_([s.value for s in VERIFIABLE_STATUSES]),
+                and_(
+                    Contribution.status == ContributionStatus.published,
+                    Contribution.published_at.is_not(None),
+                    Contribution.published_at < public_contribution_cutoff(),
+                ),
+            )
+        )
         .order_by(Contribution.created_at.desc())
-        .limit(limit * 2)
+        .limit(max(VERIFICATION_QUEUE_FETCH_LIMIT, limit * 10))
     )
     contributions = (await db.execute(stmt)).scalars().all()
 
@@ -257,6 +305,7 @@ async def get_contributions_needing_verification(
                 continue
 
         summary = await db.get(VerificationSummary, c.id)
+        priority = _verification_queue_priority(c, summary)
         result.append({
             "id": str(c.id),
             "title": c.title,
@@ -270,9 +319,39 @@ async def get_contributions_needing_verification(
                 "confirm_count": summary.confirm_count if summary else 0,
                 "deny_count": summary.deny_count if summary else 0,
                 "weighted_score": round(summary.weighted_score, 3) if summary else 0.0,
+                "quality_score": c.quality_score,
+                "spam_risk": c.spam_risk,
             },
+            "priority": priority,
         })
-        if len(result) >= limit:
-            break
 
-    return result
+    result.sort(
+        key=lambda item: (
+            -float(item["priority"]["score"]),
+            str(item["created_at"]),
+            str(item["id"]),
+        )
+    )
+    return result[:limit]
+
+
+def _verification_queue_priority(
+    contribution: Contribution,
+    summary: VerificationSummary | None,
+) -> dict[str, Any]:
+    score = 0.0
+    reasons: list[str] = []
+
+    if contribution.status == ContributionStatus.published and not is_public_contribution_fresh(contribution):
+        score += 100.0
+        reasons.append("public_visibility_expired")
+
+    if float(contribution.spam_risk or 0.0) >= 0.7:
+        score += 60.0
+        reasons.append("high_spam_risk")
+
+    if summary is None or (int(summary.confirm_count or 0) + int(summary.deny_count or 0)) == 0:
+        score += 20.0
+        reasons.append("no_community_votes")
+
+    return {"score": round(score, 3), "reasons": reasons}

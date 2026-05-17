@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import hashlib
-import json
-from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
-from redis.asyncio import from_url
-from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.traffic import IncidentEvent, SegmentSpeedObservation, WeatherBucket
 from app.services.traffic_data_service import tile_key_from_point
+from app.services.risk_zone_cache import cache_key as _cache_key
+from app.services.risk_zone_cache import get_cached as _get_cached
+from app.services.risk_zone_cache import set_cached as _set_cached
 
 
 SEVERITY_WEIGHTS = {
@@ -45,62 +43,6 @@ def _parse_tile_center(tile_key: str) -> tuple[float | None, float | None]:
     except ValueError:
         return None, None
     return lat, lng
-
-
-def _cache_key(*, min_lat: float, max_lat: float, min_lng: float, max_lng: float, since_hours: int, mode: str, limit: int) -> str:
-    payload = {
-        "min_lat": round(float(min_lat), 5),
-        "max_lat": round(float(max_lat), 5),
-        "min_lng": round(float(min_lng), 5),
-        "max_lng": round(float(max_lng), 5),
-        "since_hours": int(since_hours),
-        "mode": str(mode),
-        "limit": int(limit),
-    }
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    return f"risk:zones:{digest}"
-
-
-async def _get_cached(cache_key: str) -> dict | None:
-    client = from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        raw = await client.get(cache_key)
-    except RedisError:
-        return None
-    finally:
-        with suppress(Exception):
-            await client.aclose()
-
-    if not raw:
-        return None
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(payload, dict):
-        return None
-
-    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-    payload["meta"] = {
-        **meta,
-        "cached": True,
-    }
-    return payload
-
-
-async def _set_cached(cache_key: str, payload: dict) -> None:
-    client = from_url(settings.REDIS_URL, decode_responses=True)
-    try:
-        await client.set(
-            cache_key,
-            json.dumps(payload, sort_keys=True, separators=(",", ":")),
-            ex=int(max(30, settings.RISK_ZONE_CACHE_TTL_SECONDS)),
-        )
-    except RedisError:
-        return
-    finally:
-        with suppress(Exception):
-            await client.aclose()
 
 
 async def compute_risk_zones(
@@ -278,3 +220,6 @@ async def compute_risk_zones(
     }
     await _set_cached(cache_key, output)
     return output
+
+
+__all__ = ["compute_risk_zones"]
