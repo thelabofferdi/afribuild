@@ -1,0 +1,77 @@
+# ============================================================
+# Dockerfile Production - AfiBuild API
+# ============================================================
+# Multi-stage build pour image optimisée
+# Gunicorn + Uvicorn workers pour haute performance
+# ============================================================
+
+# Stage 1: Builder
+FROM python:3.11-slim AS builder
+
+WORKDIR /app
+
+# Installer dépendances de build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Créer virtualenv
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Installer dépendances Python
+COPY pyproject.toml .
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -e . && \
+    pip install --no-cache-dir gunicorn uvloop httptools
+
+# ============================================================
+# Stage 2: Production
+# ============================================================
+FROM python:3.11-slim AS production
+
+WORKDIR /app
+
+# Installer dépendances runtime uniquement
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    libpq5 \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Copier virtualenv depuis builder
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Copier le code applicatif
+COPY app/ app/
+COPY alembic/ alembic/
+COPY alembic.ini .
+COPY scripts/ scripts/
+COPY gunicorn.conf.py .
+
+# Créer utilisateur non-root
+RUN useradd --create-home --shell /bin/bash --uid 1000 appuser && \
+    chown -R appuser:appuser /app
+
+# Créer répertoire pour worker tmp (performance)
+RUN mkdir -p /dev/shm && chmod 1777 /dev/shm
+
+USER appuser
+
+# Variables d'environnement
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    PORT=8000
+
+# Port exposé
+EXPOSE 8000
+
+# Healthcheck
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Commande de démarrage - Gunicorn avec workers Uvicorn
+CMD ["gunicorn", "app.main:app", "--config", "gunicorn.conf.py"]

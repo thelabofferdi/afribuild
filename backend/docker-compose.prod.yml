@@ -100,7 +100,7 @@ services:
     image: afribuild-api:${API_VERSION:-latest}
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.prod
     restart: unless-stopped
     env_file: .env.prod
     environment:
@@ -110,6 +110,10 @@ services:
       - AUTH_PROVIDER=local
       - AUTH_LOCAL_ENABLED=true
       - ENVIRONMENT=production
+      # Gunicorn config
+      - GUNICORN_WORKERS=${GUNICORN_WORKERS:-3}
+      - GUNICORN_BIND=0.0.0.0:8000
+      - GUNICORN_LOG_LEVEL=info
     depends_on:
       db:
         condition: service_healthy
@@ -125,14 +129,10 @@ services:
         limits:
           memory: 1.5G
           cpus: '1.5'
+    # Gunicorn avec workers Uvicorn pour haute performance
     command: >
-      uvicorn app.main:app
-      --host 0.0.0.0
-      --port 8000
-      --workers 2
-      --loop uvloop
-      --http h11
-      --no-access-log
+      gunicorn app.main:app
+      --config gunicorn.conf.py
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
