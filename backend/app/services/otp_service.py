@@ -22,7 +22,7 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-OtpType = Literal["email_verify", "phone_verify", "password_reset"]
+OtpType = Literal["email_verify", "phone_verify", "phone_login", "password_reset"]
 
 
 def _redis():

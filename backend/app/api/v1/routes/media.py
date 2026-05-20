@@ -12,7 +12,8 @@ router = APIRouter(prefix="/media", tags=["media"])
 
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg", "image/png", "image/webp",
-    "video/mp4", "audio/mpeg", "audio/ogg",
+    "video/mp4", "audio/mpeg", "audio/ogg", "audio/mp4",
+    "audio/m4a", "audio/aac", "audio/3gpp", "audio/wav",
 }
 
 
@@ -24,6 +25,7 @@ class PresignedUrlRequest(BaseModel):
 class PresignedUrlOut(BaseModel):
     upload_url: str
     media_ref: str
+    download_url: str
     expires_in: int = 900
 
 
@@ -51,7 +53,8 @@ async def get_presigned_url(
     ext = body.filename.rsplit(".", 1)[-1] if "." in body.filename else "bin"
     key = f"contributions/{user.id}/{uuid.uuid4()}.{ext}"
 
-    url = _s3_client().generate_presigned_url(
+    client = _s3_client()
+    upload_url = client.generate_presigned_url(
         "put_object",
         Params={
             "Bucket": settings.S3_BUCKET,
@@ -60,5 +63,13 @@ async def get_presigned_url(
         },
         ExpiresIn=900,
     )
+    download_url = client.generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": settings.S3_BUCKET,
+            "Key": key,
+        },
+        ExpiresIn=900,
+    )
 
-    return ApiResponse(data=PresignedUrlOut(upload_url=url, media_ref=key))
+    return ApiResponse(data=PresignedUrlOut(upload_url=upload_url, media_ref=key, download_url=download_url))

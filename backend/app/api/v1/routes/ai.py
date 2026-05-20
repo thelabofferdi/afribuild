@@ -342,3 +342,143 @@ async def contribution_deduplicate(
         threshold=float(body.threshold),
     )
     return ApiResponse(data=payload)
+
+
+# ── Enhanced TTS/ASR endpoints (v1) ────────────────────────────────────────
+
+class TtsPrewarmRequest(BaseModel):
+    lang: str = "fon"
+    force: bool = False
+    route_instructions: list[dict] | None = None
+
+
+class TtsBatchRequest(BaseModel):
+    items: list[dict]  # List of {"text": str, "lang": str}
+    max_concurrent: int = 5
+
+
+class ContextualInstructionRequest(BaseModel):
+    base_text: str
+    instruction_type: str
+    distance_m: float
+    speed_kmh: float = 0.0
+    prev_instruction_type: str | None = None
+    traffic_status: str = "fluide"
+    lang: str = "fr"
+    landmark_name: str | None = None
+
+
+@router.post("/tts/prewarm", response_model=ApiResponse[dict])
+@limiter.limit("5/minute")
+async def prewarm_tts(
+    request: Request,
+    body: TtsPrewarmRequest,
+    user: User = Depends(get_current_user),
+):
+    """
+    Pre-genere audio TTS pour phrases standard ou instructions navigation.
+    Reduit latence en navigation en pre-cachant les phrases courantes.
+    """
+    from app.services.tts_prewarm_service import (
+        prewarm_standard_phrases,
+        prewarm_route_instructions,
+    )
+    
+    _ = (request, user)
+    
+    if body.route_instructions:
+        # Prewarm instructions specifiques d'un itineraire
+        result = await prewarm_route_instructions(
+            body.route_instructions,
+            body.lang
+        )
+    else:
+        # Prewarm phrases standard
+        result = await prewarm_standard_phrases(body.lang, force=body.force)
+    
+    return ApiResponse(data=result)
+
+
+@router.post("/tts/batch", response_model=ApiResponse[dict])
+@limiter.limit("10/minute")
+async def batch_tts(
+    request: Request,
+    body: TtsBatchRequest,
+    user: User = Depends(get_current_user),
+):
+    """
+    Synthetise plusieurs textes en parallele.
+    Utile pour pre-generer instructions de navigation.
+    """
+    from app.services.tts_prewarm_service import batch_synthesize
+    
+    _ = (request, user)
+    
+    items = [(item.get("text", ""), item.get("lang", "fon")) for item in body.items]
+    result = await batch_synthesize(items, max_concurrent=body.max_concurrent)
+    
+    return ApiResponse(data=result)
+
+
+@router.get("/tts/cache/stats", response_model=ApiResponse[dict])
+@limiter.limit("30/minute")
+async def tts_cache_stats(
+    request: Request,
+    user: User = Depends(get_current_user),
+):
+    """Retourne statistiques du cache TTS."""
+    from app.services.tts_cache_service import get_cache_stats
+    
+    _ = (request, user)
+    stats = await get_cache_stats()
+    
+    return ApiResponse(data=stats)
+
+
+@router.post("/tts/contextual", response_model=ApiResponse[dict])
+@limiter.limit("60/minute")
+async def contextual_tts(
+    request: Request,
+    body: ContextualInstructionRequest,
+    user: User = Depends(get_current_user),
+):
+    """
+    Genere instruction contextualisee avec TTS.
+    Enrichit avec distance, urgence, trafic, landmarks.
+    """
+    from app.services.contextual_instructions_service import (
+        contextualize_instruction,
+        InstructionContext,
+    )
+    
+    _ = (request, user)
+    
+    # Construire contexte
+    context = InstructionContext(
+        distance_m=body.distance_m,
+        speed_kmh=body.speed_kmh,
+        prev_instruction_type=body.prev_instruction_type,
+        traffic_status=body.traffic_status,
+        has_landmark=bool(body.landmark_name),
+        landmark_name=body.landmark_name,
+    )
+    
+    # Contextualiser instruction
+    contextualized_text = contextualize_instruction(
+        base_text=body.base_text,
+        instruction_type=body.instruction_type,
+        context=context,
+        lang=body.lang,
+    )
+    
+    # Generer TTS
+    tts_result = await synthesize_speech_with_meta(contextualized_text, body.lang)
+    
+    return ApiResponse(data={
+        "original_text": body.base_text,
+        "contextualized_text": contextualized_text,
+        "instruction_type": body.instruction_type,
+        "distance_m": body.distance_m,
+        "lang": body.lang,
+        **tts_result,
+    })

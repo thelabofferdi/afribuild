@@ -15,8 +15,18 @@ from app.core.limiter import limiter
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.auth import (
-    RegisterRequest, LoginRequest, TokenResponse, RefreshRequest, UserOut,
-    SendOtpRequest, VerifyOtpRequest, ResetPasswordRequest,
+    AuthCapabilitiesResponse,
+    AuthEmailConfirmationCapabilities,
+    AuthPasswordResetCapabilities,
+    AuthTokenCapabilities,
+    RegisterRequest,
+    LoginRequest,
+    TokenResponse,
+    RefreshRequest,
+    UserOut,
+    SendOtpRequest,
+    VerifyOtpRequest,
+    ResetPasswordRequest,
 )
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
 from app.core.exceptions import AppError
@@ -106,6 +116,36 @@ async def _reset_failed_attempts(identifier: str, fail_closed: bool = False) -> 
     finally:
         with suppress(Exception):
             await redis.aclose()
+
+
+@router.get("/capabilities", response_model=ApiResponse[AuthCapabilitiesResponse])
+async def auth_capabilities():
+    mode = auth_provider_mode()
+    is_supabase = mode == "supabase"
+    return ApiResponse(data=AuthCapabilitiesResponse(
+        provider=mode,
+        local_auth_enabled=local_auth_enabled(),
+        identifiers=["email", "phone"],
+        password_login_enabled=True,
+        registration_enabled=True,
+        email_confirmation=AuthEmailConfirmationCapabilities(
+            enabled=True,
+            required_before_login=is_supabase,
+            delivery="supabase_link" if is_supabase else "local_otp",
+            resend_endpoint="/v1/auth/confirm-email/resend",
+            verify_endpoint=None if is_supabase else "/v1/auth/otp/verify",
+        ),
+        password_reset=AuthPasswordResetCapabilities(
+            enabled=True,
+            delivery="supabase_link" if is_supabase else "local_otp",
+            request_endpoint="/v1/auth/password-reset/request",
+            complete_endpoint=None if is_supabase else "/v1/auth/password-reset",
+        ),
+        token=AuthTokenCapabilities(
+            access_expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            refresh_expires_in_days=settings.REFRESH_TOKEN_EXPIRE_DAYS,
+        ),
+    ))
 
 
 @router.post("/register", status_code=201, response_model=ApiResponse[UserOut])

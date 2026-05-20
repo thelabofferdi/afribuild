@@ -181,7 +181,7 @@ async def _create_voice(
         category=category,
         lat=lat,
         lng=lng,
-        media_refs=[audio_url],
+        media_refs=[audio_url, *[ref for ref in body.media_refs if str(ref).strip()]],
         idempotency_key=idempotency_key,
         status=ContributionStatus.draft,
     )

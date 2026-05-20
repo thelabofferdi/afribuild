@@ -135,6 +135,59 @@ try:
         "Spatial context live update events",
         ["outcome"],
     )
+    # ============================================================
+    # TTS/ASR ENHANCED METRICS
+    # ============================================================
+    TTS_CACHE_EVENTS = Counter(
+        "tts_cache_events_total",
+        "TTS cache hit/miss/set events",
+        ["operation", "outcome", "lang"],
+    )
+    TTS_CACHE_LATENCY = Histogram(
+        "tts_cache_latency_seconds",
+        "TTS cache operation latency",
+        ["operation", "outcome"],
+        buckets=[0.001, 0.005, 0.01, 0.02, 0.05, 0.1],
+    )
+    TTS_SYNTHESIS_LATENCY = Histogram(
+        "tts_synthesis_latency_seconds",
+        "TTS synthesis latency by lang and engine",
+        ["lang", "engine", "cache_status"],
+        buckets=[0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0, 5.0],
+    )
+    TTS_AUDIO_DURATION = Histogram(
+        "tts_audio_duration_seconds",
+        "Duration of generated TTS audio",
+        ["lang"],
+        buckets=[0.5, 1, 2, 3, 5, 10, 15, 30],
+    )
+    TTS_PREWARM_EVENTS = Counter(
+        "tts_prewarm_events_total",
+        "TTS prewarm events by outcome",
+        ["outcome", "lang"],
+    )
+    ASR_TRANSCRIPTION_LATENCY = Histogram(
+        "asr_transcription_latency_seconds",
+        "ASR transcription latency by lang and engine",
+        ["lang", "engine"],
+        buckets=[0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0],
+    )
+    ASR_CONFIDENCE = Histogram(
+        "asr_confidence_score",
+        "ASR transcription confidence score",
+        ["lang", "engine"],
+        buckets=[0.1, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 1.0],
+    )
+    ASR_DATA_URI_CONVERSIONS = Counter(
+        "asr_data_uri_conversions_total",
+        "ASR data URI to URL conversions",
+        ["outcome"],
+    )
+    CONTEXTUAL_INSTRUCTIONS_GENERATED = Counter(
+        "contextual_instructions_generated_total",
+        "Contextual navigation instructions generated",
+        ["lang", "instruction_type"],
+    )
     ML_ONLINE_FALLBACK_RATE = Gauge(
         "ml_online_fallback_rate",
         "Online ETA model fallback rate",
@@ -173,6 +226,15 @@ except ImportError:
     SPATIAL_CONTEXT_FEATURES_SELECTED = None
     SPATIAL_CONTEXT_CUES_GENERATED = None
     SPATIAL_CONTEXT_LIVE_UPDATES = None
+    TTS_CACHE_EVENTS = None
+    TTS_CACHE_LATENCY = None
+    TTS_SYNTHESIS_LATENCY = None
+    TTS_AUDIO_DURATION = None
+    TTS_PREWARM_EVENTS = None
+    ASR_TRANSCRIPTION_LATENCY = None
+    ASR_CONFIDENCE = None
+    ASR_DATA_URI_CONVERSIONS = None
+    CONTEXTUAL_INSTRUCTIONS_GENERATED = None
     PROMETHEUS_AVAILABLE = False
 
 
@@ -369,3 +431,98 @@ def incr_spatial_context_live_update(*, outcome: str) -> None:
     if not PROMETHEUS_AVAILABLE:
         return
     SPATIAL_CONTEXT_LIVE_UPDATES.labels(outcome=str(outcome)).inc()
+
+
+# ============================================================
+# TTS/ASR ENHANCED METRICS HELPERS
+# ============================================================
+
+def incr_tts_cache_hit(*, lang: str) -> None:
+    """Increment TTS cache hit counter."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_CACHE_EVENTS.labels(operation="get", outcome="hit", lang=str(lang)).inc()
+
+
+def incr_tts_cache_miss(*, lang: str) -> None:
+    """Increment TTS cache miss counter."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_CACHE_EVENTS.labels(operation="get", outcome="miss", lang=str(lang)).inc()
+
+
+def incr_tts_cache_set(*, lang: str, phrase_type: str = "dynamic") -> None:
+    """Increment TTS cache set counter."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_CACHE_EVENTS.labels(operation="set", outcome=phrase_type, lang=str(lang)).inc()
+
+
+def observe_tts_cache_latency(*, operation: str, outcome: str, duration_s: float) -> None:
+    """Observe TTS cache operation latency."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_CACHE_LATENCY.labels(operation=str(operation), outcome=str(outcome)).observe(
+        max(0.0, float(duration_s))
+    )
+
+
+def observe_tts_synthesis_latency(
+    *, lang: str, engine: str, cache_hit: bool, duration_s: float
+) -> None:
+    """Observe TTS synthesis latency."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_SYNTHESIS_LATENCY.labels(
+        lang=str(lang),
+        engine=str(engine),
+        cache_status="hit" if cache_hit else "miss",
+    ).observe(max(0.0, float(duration_s)))
+
+
+def observe_tts_audio_duration(*, lang: str, duration_s: float) -> None:
+    """Observe generated audio duration."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_AUDIO_DURATION.labels(lang=str(lang)).observe(max(0.0, float(duration_s)))
+
+
+def incr_tts_prewarm_event(*, outcome: str, lang: str) -> None:
+    """Increment TTS prewarm event counter."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    TTS_PREWARM_EVENTS.labels(outcome=str(outcome), lang=str(lang)).inc()
+
+
+def observe_asr_transcription_latency(*, lang: str, engine: str, duration_s: float) -> None:
+    """Observe ASR transcription latency."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    ASR_TRANSCRIPTION_LATENCY.labels(lang=str(lang), engine=str(engine)).observe(
+        max(0.0, float(duration_s))
+    )
+
+
+def observe_asr_confidence(*, lang: str, engine: str, confidence: float) -> None:
+    """Observe ASR confidence score."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    ASR_CONFIDENCE.labels(lang=str(lang), engine=str(engine)).observe(
+        max(0.0, min(1.0, float(confidence)))
+    )
+
+
+def incr_asr_data_uri_conversion(*, outcome: str) -> None:
+    """Increment ASR data URI conversion counter."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    ASR_DATA_URI_CONVERSIONS.labels(outcome=str(outcome)).inc()
+
+
+def incr_contextual_instruction(*, lang: str, instruction_type: str) -> None:
+    """Increment contextual instruction generation counter."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    CONTEXTUAL_INSTRUCTIONS_GENERATED.labels(
+        lang=str(lang), instruction_type=str(instruction_type)
+    ).inc()

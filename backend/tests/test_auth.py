@@ -115,3 +115,17 @@ def test_auth_login_fail_closed_when_failed_attempts_reset_errors(client, monkey
     body = response.json()
     assert body["error"]["code"] == "RATE_LIMITED"
     assert body["error"]["message"] == auth_routes.settings.AUTH_REDIS_FAIL_MESSAGE
+
+
+def test_auth_capabilities_contract(client):
+    response = client.get("/v1/auth/capabilities")
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["provider"] in {"local", "supabase"}
+    assert data["password_login_enabled"] is True
+    assert data["registration_enabled"] is True
+    assert data["identifiers"] == ["email", "phone"]
+    assert data["email_confirmation"]["resend_endpoint"] == "/v1/auth/confirm-email/resend"
+    assert data["password_reset"]["request_endpoint"] == "/v1/auth/password-reset/request"
+    assert data["token"]["token_type"] == "bearer"
+    assert data["token"]["access_expires_in"] > 0

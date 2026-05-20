@@ -50,6 +50,14 @@ def _normalize_text(value: str) -> str:
     return " ".join(normalized.lower().split())
 
 
+_ACCENTED_SEARCH_CHARS = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿ"
+_ASCII_SEARCH_CHARS = "aaaaaaceeeeiiiinooooouuuuyy"
+
+
+def _db_search_text(column: Any):
+    return func.translate(func.lower(func.coalesce(column, "")), _ACCENTED_SEARCH_CHARS, _ASCII_SEARCH_CHARS)
+
+
 def _haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     import math
 
@@ -637,7 +645,7 @@ async def search_places(
             select(Contribution)
             .where(
                 *filters,
-                func.lower(Contribution.title).contains(normalized_query),
+                _db_search_text(Contribution.title).contains(normalized_query),
             )
             .limit(100)
         )
@@ -650,7 +658,7 @@ async def search_places(
             func.ST_X(OsmFeature.geom).label("lng"),
         )
         .where(
-            func.lower(func.coalesce(OsmFeature.name, "")).contains(normalized_query),
+            _db_search_text(OsmFeature.name).contains(normalized_query),
         )
         .limit(100)
     )

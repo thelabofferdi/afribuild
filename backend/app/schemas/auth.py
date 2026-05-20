@@ -71,6 +71,38 @@ class TokenResponse(BaseModel):
     expires_in: int
 
 
+class AuthEmailConfirmationCapabilities(BaseModel):
+    enabled: bool
+    required_before_login: bool
+    delivery: Literal["supabase_link", "local_otp", "none"]
+    resend_endpoint: str | None = None
+    verify_endpoint: str | None = None
+
+
+class AuthPasswordResetCapabilities(BaseModel):
+    enabled: bool
+    delivery: Literal["supabase_link", "local_otp", "none"]
+    request_endpoint: str | None = None
+    complete_endpoint: str | None = None
+
+
+class AuthTokenCapabilities(BaseModel):
+    token_type: str = "bearer"
+    access_expires_in: int
+    refresh_expires_in_days: int
+
+
+class AuthCapabilitiesResponse(BaseModel):
+    provider: Literal["local", "supabase"]
+    local_auth_enabled: bool
+    identifiers: list[Literal["email", "phone"]]
+    password_login_enabled: bool
+    registration_enabled: bool
+    email_confirmation: AuthEmailConfirmationCapabilities
+    password_reset: AuthPasswordResetCapabilities
+    token: AuthTokenCapabilities
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str
 

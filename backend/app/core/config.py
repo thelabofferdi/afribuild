@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     SUPABASE_EMAIL_REDIRECT_TO: str = "afribuildmobile://sign-in"
     SUPABASE_PASSWORD_RESET_REDIRECT_TO: str = "afribuildmobile://sign-in"
 
+    # SentDM SMS Service
+    SENTDM_API_KEY: str = ""
+    SENTDM_OTP_TEMPLATE_ID: str = "10d6bd40-ff15-4187-93cf-125a765d8107"  # Default OTP template
+    SENTDM_ENABLED: bool = True
+
     DATABASE_URL: str = "postgresql+asyncpg://user:password@localhost:5432/afribuild"
     REDIS_URL: str = "redis://localhost:6379/0"
     AUTH_MAX_FAILED_ATTEMPTS: int = 5

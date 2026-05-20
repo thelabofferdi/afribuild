@@ -7,6 +7,7 @@ from app.api.v1.routes import (
     ai_navigation,
     alerts,
     auth,
+    auth_phone_otp,
     contribute,
     contributions,
     context,
@@ -40,6 +41,7 @@ from app.api.v1.routes import meta
 V1_ROUTERS = [
     meta.router,
     auth.router,
+    auth_phone_otp.router,
     map_router.router,
     contributions.router,
     feedback.router,

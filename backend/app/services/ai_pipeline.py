@@ -1,13 +1,21 @@
 """
-AI enrichment pipeline v0 — powered by Lewisnote API (https://build.lewisnote.com)
+AI enrichment pipeline v1 — powered by Lewisnote API (https://build.lewisnote.com)
 - Chat/enrichment : POST /v1/chat/completions  (OpenAI-compatible)
-- TTS Fon         : POST /v1/audio/afri-voice/tts
-- ASR Fon         : POST /v1/audio/afri-asr/transcribe
+- TTS Fon         : POST /v1/audio/afri-voice/tts (with Redis cache)
+- ASR Fon         : POST /v1/audio/afri-asr/transcribe (with data URI support)
+
+Enhanced features (v1):
+- TTS cache Redis (7d standard phrases, 1d dynamic)
+- ASR data URI conversion (base64 → temp URL)
+- Contextual instructions support
+- Metrics for latency, cache hits, etc.
 """
 import asyncio
 import base64
 import json
 import io
+import logging
+import time
 import uuid
 import wave
 from datetime import datetime, timezone
@@ -18,8 +26,16 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.observability import incr_ai_audio_fallback, incr_ai_audio_provider_call
+from app.core.observability import (
+    incr_ai_audio_fallback,
+    incr_ai_audio_provider_call,
+    incr_asr_data_uri_conversion,
+    observe_tts_synthesis_latency,
+    observe_asr_transcription_latency,
+)
 from app.models.events import AiEnrichment
+
+logger = logging.getLogger("afribuild.ai_pipeline")
 
 AiTask = Literal["classify", "tag", "summarize", "toxicity"]
 
@@ -360,8 +376,12 @@ async def transcribe_audio_with_meta(audio_url: str, lang: str = "fon") -> dict:
     """
     STT with graceful fallback. Never raises provider errors.
     Returns normalized metadata for frontend behavior.
+    
+    Enhanced v1: Supports data URI audio (base64 → temp URL conversion).
     """
+    start_time = time.monotonic()
     source_url = str(audio_url or "").strip()
+    
     if not source_url:
         return {
             "text": "",
@@ -370,15 +390,26 @@ async def transcribe_audio_with_meta(audio_url: str, lang: str = "fon") -> dict:
             "fallback_stage": "empty_input",
             "engine": "none",
         }
+    
+    # NEW: Convert data URI to temporary URL
     if source_url.startswith("data:audio/"):
-        incr_ai_audio_fallback(endpoint="asr", stage="input_data_uri")
-        return {
-            "text": "",
-            "lang": lang,
-            "provider_status": "degraded",
-            "fallback_stage": "input_data_uri",
-            "engine": "none",
-        }
+        try:
+            from app.services.asr_data_uri_service import convert_data_uri_to_url
+            source_url = await convert_data_uri_to_url(source_url)
+            logger.info(f"[ASR] Converted data URI to URL: {source_url[:60]}...")
+            incr_asr_data_uri_conversion(outcome="success")
+        except Exception as exc:
+            logger.warning(f"[ASR] Data URI conversion failed: {exc}")
+            incr_asr_data_uri_conversion(outcome="failed")
+            incr_ai_audio_fallback(endpoint="asr", stage="input_data_uri_conversion_failed")
+            return {
+                "text": "",
+                "lang": lang,
+                "provider_status": "degraded",
+                "fallback_stage": "input_data_uri_conversion_failed",
+                "engine": "none",
+                "error": str(exc),
+            }
 
     payload = {"url": source_url, "lang": lang}
     timeout = max(10.0, float(settings.AI_HTTP_TIMEOUT_SECONDS) * 2)
@@ -424,8 +455,12 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
     """
     TTS with graceful fallback. Never raises provider errors.
     Returns normalized metadata for frontend behavior.
+    
+    Enhanced v1: Redis cache for audio URLs (7d standard, 1d dynamic).
     """
+    start_time = time.monotonic()
     input_text = str(text or "").strip()
+    
     if not input_text:
         return {
             "audio_url": _silence_wav_data_uri(),
@@ -434,28 +469,75 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
             "fallback_stage": "empty_input",
             "engine": "none",
             "audio_kind": "data_uri",
+            "cache_hit": False,
         }
+
+    # NEW: Check cache first
+    try:
+        from app.services.tts_cache_service import get_cached_tts, cache_tts_result
+        
+        cached = await get_cached_tts(input_text, lang)
+        if cached:
+            duration = time.monotonic() - start_time
+            observe_tts_synthesis_latency(
+                lang=lang,
+                engine=cached.get("engine", "cached"),
+                cache_hit=True,
+                duration_s=duration
+            )
+            logger.debug(f"[TTS] Cache HIT for: {input_text[:30]}...")
+            return cached
+    except Exception as exc:
+        logger.warning(f"[TTS] Cache check failed: {exc}")
 
     timeout = max(5.0, float(settings.AI_HTTP_TIMEOUT_SECONDS))
 
-    try:
-        body = await _post_json(
-            "/audio/afri-voice/tts",
-            {"text": input_text, "lang": lang},
-            timeout_seconds=timeout,
+    # Helper to cache and return result
+    async def _cache_and_return(result: dict) -> dict:
+        """Cache successful result and add metrics."""
+        duration = time.monotonic() - start_time
+        result["cache_hit"] = False
+        
+        # Record latency metric
+        observe_tts_synthesis_latency(
+            lang=lang,
+            engine=result.get("engine", "unknown"),
+            cache_hit=False,
+            duration_s=duration
         )
-        url = body.get("url")
-        if isinstance(url, str) and url.strip():
-            return {
-                "audio_url": url.strip(),
-                "lang": lang,
-                "provider_status": "ok",
-                "fallback_stage": "primary",
-                "engine": "afri-voice-tts",
-                "audio_kind": "remote_url",
-            }
-    except Exception:
-        incr_ai_audio_fallback(endpoint="tts", stage="afri_voice_failed")
+        
+        # Cache if remote URL (not data URI)
+        if result.get("audio_kind") == "remote_url":
+            try:
+                await cache_tts_result(input_text, lang, result)
+                logger.debug(f"[TTS] Cached result for: {input_text[:30]}...")
+            except Exception as exc:
+                logger.warning(f"[TTS] Cache save failed: {exc}")
+        
+        return result
+
+    # Use afri-voice-tts ONLY for Fon language
+    # For FR/EN, skip to fallback (gpt-audio-1.5) which supports those languages
+    if lang == "fon":
+        try:
+            body = await _post_json(
+                "/audio/afri-voice/tts",
+                {"text": input_text, "lang": lang},
+                timeout_seconds=timeout,
+            )
+            url = body.get("url")
+            if isinstance(url, str) and url.strip():
+                result = {
+                    "audio_url": url.strip(),
+                    "lang": lang,
+                    "provider_status": "ok",
+                    "fallback_stage": "primary",
+                    "engine": "afri-voice-tts",
+                    "audio_kind": "remote_url",
+                }
+                return await _cache_and_return(result)
+        except Exception:
+            incr_ai_audio_fallback(endpoint="tts", stage="afri_voice_failed")
 
     try:
         audio_bytes = await _post_bytes(
@@ -469,7 +551,7 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
         )
         encoded = base64.b64encode(audio_bytes).decode("ascii")
         incr_ai_audio_fallback(endpoint="tts", stage="fallback_audio_speech")
-        return {
+        result = {
             "audio_url": f"data:audio/mp3;base64,{encoded}",
             "lang": lang,
             "provider_status": "degraded",
@@ -477,6 +559,7 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
             "engine": "gpt-audio-1.5",
             "audio_kind": "data_uri",
         }
+        return await _cache_and_return(result)
     except Exception:
         incr_ai_audio_fallback(endpoint="tts", stage="audio_speech_failed")
 
@@ -492,7 +575,7 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
         audio_b64 = (((body.get("choices") or [{}])[0].get("message") or {}).get("audio") or {}).get("data")
         if isinstance(audio_b64, str) and audio_b64.strip():
             incr_ai_audio_fallback(endpoint="tts", stage="fallback_audio_chat")
-            return {
+            result = {
                 "audio_url": f"data:audio/mp3;base64,{audio_b64.strip()}",
                 "lang": lang,
                 "provider_status": "degraded",
@@ -500,18 +583,21 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
                 "engine": "audio-chat-completions",
                 "audio_kind": "data_uri",
             }
+            return await _cache_and_return(result)
     except Exception:
         incr_ai_audio_fallback(endpoint="tts", stage="audio_chat_failed")
 
     incr_ai_audio_fallback(endpoint="tts", stage="fallback_local_silence")
-    return {
+    result = {
         "audio_url": _silence_wav_data_uri(),
         "lang": lang,
         "provider_status": "degraded",
         "fallback_stage": "fallback_local_silence",
         "engine": "local",
         "audio_kind": "data_uri",
+        "cache_hit": False,
     }
+    return result
 
 
 async def synthesize_speech(text: str, lang: str = "fon") -> str:
