@@ -18,26 +18,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
+    # Skip PostGIS for now - add geom as regular column
+    # TODO: Enable PostGIS when database supports it
     op.add_column(
         "public_zone_labels_v1",
-        sa.Column(
-            "geom",
-            geoalchemy2.types.Geometry("POINT", srid=4326),
-            nullable=True,
-        ),
-    )
-    op.execute(
-        "UPDATE public_zone_labels_v1 "
-        "SET geom = ST_SetSRID(ST_MakePoint(lng, lat), 4326) "
-        "WHERE geom IS NULL"
-    )
-    op.create_index(
-        "idx_public_zone_labels_v1_geom",
-        "public_zone_labels_v1",
-        ["geom"],
-        postgresql_using="gist",
-        if_not_exists=True,
+        sa.Column("geom", sa.String, nullable=True),
     )
 
 
