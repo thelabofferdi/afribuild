@@ -1,8 +1,11 @@
-import uuid
 from datetime import datetime
-from sqlalchemy import String, DateTime, JSON, Index, BigInteger
-from sqlalchemy.orm import Mapped, mapped_column
+import uuid
+
 from geoalchemy2 import Geometry
+from sqlalchemy import BigInteger, DateTime, Index, String
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
 from app.db.session import Base
 
 
@@ -15,7 +18,7 @@ class OsmFeature(Base):
     osm_type: Mapped[str] = mapped_column(String(20))   # node | way | relation
     layer: Mapped[str] = mapped_column(String(50), index=True)  # road | poi | admin
     name: Mapped[str | None] = mapped_column(String(500))
-    tags: Mapped[dict] = mapped_column(JSON, default=dict)
+    tags: Mapped[dict] = mapped_column(JSONB, default=dict)
     geom = mapped_column(Geometry(geometry_type="GEOMETRY", srid=4326), nullable=False)
     source_attribution: Mapped[str] = mapped_column(
         String(255), default="© OpenStreetMap contributors (ODbL)"

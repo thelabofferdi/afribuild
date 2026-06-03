@@ -23,6 +23,102 @@ RISK_CATEGORY_WEIGHTS = {
 }
 
 
+def _map_maneuver(maneuver_type: str, modifier: str | None) -> str:
+    maneuver_type = (maneuver_type or "continue").strip().lower()
+    modifier = (modifier or "").strip().lower()
+
+    if maneuver_type == "depart":
+        return "depart"
+    if maneuver_type == "arrive":
+        return "arrive"
+    if maneuver_type in {"roundabout", "rotary"}:
+        return "roundabout_exit"
+    if maneuver_type in {"turn", "end of road", "fork", "merge", "on ramp", "off ramp"}:
+        if modifier in {"left", "sharp left"}:
+            return "turn_left"
+        if modifier in {"right", "sharp right"}:
+            return "turn_right"
+        if modifier == "slight left":
+            return "slight_left"
+        if modifier == "slight right":
+            return "slight_right"
+        if modifier == "uturn":
+            return "u_turn"
+    if maneuver_type in {"new name", "notification", "continue"}:
+        return "continue"
+    return maneuver_type.replace(" ", "_")
+
+
+def _instruction_text(*, maneuver_type: str, street_name: str | None, exit_number: int | None) -> str:
+    if maneuver_type == "arrive":
+        return "Vous etes arrive a destination"
+    if maneuver_type == "depart":
+        return "Demarrez et suivez l'itineraire"
+    if maneuver_type == "turn_left":
+        text = "Tournez a gauche"
+    elif maneuver_type == "turn_right":
+        text = "Tournez a droite"
+    elif maneuver_type == "slight_left":
+        text = "Prenez legerement a gauche"
+    elif maneuver_type == "slight_right":
+        text = "Prenez legerement a droite"
+    elif maneuver_type == "keep_left":
+        text = "Restez a gauche"
+    elif maneuver_type == "keep_right":
+        text = "Restez a droite"
+    elif maneuver_type == "u_turn":
+        text = "Faites demi-tour"
+    elif maneuver_type == "roundabout_exit":
+        text = f"Au rond-point, prenez la sortie {exit_number}" if exit_number else "Au rond-point, prenez la sortie indiquee"
+    else:
+        text = "Continuez tout droit"
+
+    if street_name and maneuver_type not in {"arrive", "depart"}:
+        text = f"{text} sur {street_name}"
+    return text
+
+
+def _trigger_distance_m(mode: str, maneuver_type: str) -> float:
+    if maneuver_type == "arrive":
+        return 30.0
+    if mode == "pieton":
+        return 80.0
+    return 280.0
+
+
+def _build_guidance_steps(route: dict[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    mode = str(route.get("mode") or "voiture")
+    guidance_steps: list[dict[str, Any]] = []
+    for index, step in enumerate(steps):
+        maneuver = step.get("maneuver") or {}
+        maneuver_type = _map_maneuver(str(maneuver.get("type") or "continue"), maneuver.get("modifier"))
+        street_name = str(step.get("street_name") or "").strip() or None
+        exit_number = int(maneuver.get("exit")) if maneuver.get("exit") is not None else None
+        location = maneuver.get("location") or []
+        if isinstance(location, list) and len(location) >= 2:
+            maneuver_point = {"lat": float(location[1]), "lng": float(location[0])}
+        else:
+            maneuver_point = None
+        text = _instruction_text(maneuver_type=maneuver_type, street_name=street_name, exit_number=exit_number)
+        guidance_steps.append(
+            {
+                "index": index,
+                "step_index": int(step.get("step_index") or index),
+                "maneuver_type": maneuver_type,
+                "distance_m": round(float(step.get("distance_m") or 0.0), 3),
+                "duration_s": round(float(step.get("duration_s") or 0.0), 3),
+                "street_name": street_name,
+                "geometry_index_start": max(0, int(step.get("geometry_index_start") or 0)),
+                "geometry_index_end": max(0, int(step.get("geometry_index_end") or 0)),
+                "trigger_distance_m": _trigger_distance_m(mode, maneuver_type),
+                "instruction_text": text,
+                "speech_text": text,
+                "maneuver_point": maneuver_point,
+            }
+        )
+    return guidance_steps
+
+
 async def _load_recent_signals(
     db: AsyncSession,
     origin: dict[str, float],
@@ -126,6 +222,11 @@ def score_routes(
             confidence -= 0.12
         confidence = max(0.2, min(0.99, confidence))
 
+        provider_steps = route.get("provider_steps") or _build_fallback_steps(
+            route["geometry"],
+            str(route.get("mode") or "voiture"),
+        )
+
         scored.append(
             {
                 "provider": route["provider"],
@@ -135,7 +236,8 @@ def score_routes(
                 "score": round(score, 3),
                 "confidence_score": round(confidence, 3),
                 "penalty_reasons": unique_reasons[:3],
-                "provider_steps": route.get("provider_steps") or _build_fallback_steps(route["geometry"], str(route.get("mode") or "voiture")),
+                "guidance_steps": _build_guidance_steps(route, provider_steps),
+                "provider_steps": provider_steps,
                 "maneuver_source": str(route.get("maneuver_source") or ("provider" if route.get("provider_steps") else "fallback")),
             }
         )

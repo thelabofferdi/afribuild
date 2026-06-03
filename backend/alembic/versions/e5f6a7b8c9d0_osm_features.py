@@ -11,6 +11,7 @@ from typing import Sequence, Union
 from alembic import op
 import geoalchemy2
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision: str = "e5f6a7b8c9d0"
@@ -20,8 +21,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Skip PostGIS for now - create table without spatial features
-    # TODO: Enable PostGIS when database supports it
+    op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
     op.create_table(
         "osm_features",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -29,8 +29,12 @@ def upgrade() -> None:
         sa.Column("osm_type", sa.String(length=20), nullable=False),
         sa.Column("layer", sa.String(length=50), nullable=False),
         sa.Column("name", sa.String(length=500), nullable=True),
-        sa.Column("tags", sa.JSON(), nullable=False),
-        sa.Column("geom", sa.String, nullable=False),  # Store as WKT string for now
+        sa.Column("tags", postgresql.JSONB(), nullable=False),
+        sa.Column(
+            "geom",
+            geoalchemy2.types.Geometry("GEOMETRY", srid=4326, spatial_index=False),
+            nullable=False,
+        ),
         sa.Column("source_attribution", sa.String(length=255), nullable=False),
         sa.Column("imported_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("id"),
@@ -38,6 +42,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_osm_features_osm_id", "osm_features", ["osm_id"], unique=False)
     op.create_index("ix_osm_features_layer", "osm_features", ["layer"], unique=False)
+    op.create_index("idx_osm_features_geom", "osm_features", ["geom"], postgresql_using="gist")
 
 
 def downgrade() -> None:

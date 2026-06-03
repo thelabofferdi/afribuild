@@ -15,7 +15,9 @@ import base64
 import json
 import io
 import logging
+import re
 import time
+import unicodedata
 import uuid
 import wave
 from datetime import datetime, timezone
@@ -31,7 +33,6 @@ from app.core.observability import (
     incr_ai_audio_provider_call,
     incr_asr_data_uri_conversion,
     observe_tts_synthesis_latency,
-    observe_asr_transcription_latency,
 )
 from app.models.events import AiEnrichment
 
@@ -40,6 +41,7 @@ logger = logging.getLogger("afribuild.ai_pipeline")
 AiTask = Literal["classify", "tag", "summarize", "toxicity"]
 
 VALID_EXTRACTION_SEVERITY = {"low", "medium", "high", "unknown"}
+SUPPORTED_TTS_LANGS = {"fr", "fon", "en"}
 
 PROMPTS: dict[AiTask, str] = {
     "classify": (
@@ -125,6 +127,137 @@ def _normalize_missing_fields(values) -> list[str]:
     return deduped
 
 
+def _normalize_tts_lang(lang: str | None) -> str:
+    value = str(lang or "fon").strip().lower().replace("_", "-")
+    if value in {"fon", "fongbe", "fon-gbe", "fɔngbe"}:
+        return "fon"
+    if value.startswith("en"):
+        return "en"
+    if value.startswith("fr"):
+        return "fr"
+    return "fon"
+
+
+def _clean_tts_translation(value: str) -> str:
+    text = " ".join(str(value or "").strip().split())
+    if len(text) >= 2 and text[0] in {'"', "'"} and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    for marker in [" signifie ", " means ", " veut dire ", " translates to "]:
+        lowered = text.lower()
+        if marker in lowered:
+            text = text[: lowered.index(marker)].strip()
+    return text
+
+
+def _normalize_for_phrase_match(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    return " ".join(normalized.lower().split())
+
+
+def _deterministic_navigation_phrase(text: str, lang: str) -> str | None:
+    normalized = _normalize_for_phrase_match(text)
+
+    phrase_keys: list[tuple[str, str]] = [
+        ("arrive", "arrive"),
+        ("destination", "arrive"),
+        ("demi-tour", "uturn"),
+        ("u-turn", "uturn"),
+        ("gauche", "left"),
+        ("left", "left"),
+        ("droite", "right"),
+        ("right", "right"),
+        ("tout droit", "straight"),
+        ("continue", "straight"),
+        ("ralent", "slow"),
+        ("attention", "alert"),
+        ("recalcul", "reroute"),
+    ]
+    key = next((target for marker, target in phrase_keys if marker in normalized), "straight")
+
+    street_match = re.search(r"\b(?:sur|on)\s+(.+)$", text, flags=re.IGNORECASE)
+    street = _clean_tts_translation(street_match.group(1)) if street_match else ""
+    if street:
+        street = street[:80]
+
+    phrases = {
+        "en": {
+            "left": "Turn left",
+            "right": "Turn right",
+            "straight": "Continue straight",
+            "uturn": "Make a U-turn",
+            "arrive": "You have arrived at your destination",
+            "slow": "Slow down",
+            "alert": "Caution",
+            "reroute": "Recalculating route",
+        },
+        # Short practical Fon phrases for core navigation commands. Keep them
+        # deterministic so provider fallback never explains in French/English.
+        "fon": {
+            "left": "Trɔ́ si agbámɛ́ɔtɔ́",
+            "right": "Trɔ́ si agbóhuntɔ́",
+            "straight": "Yì ɖòkpó",
+            "uturn": "Trɔ́ sin yì megbe",
+            "arrive": "Mi vá fí",
+            "slow": "Kpɔ́n ɖé wú",
+            "alert": "Kpɔ́n ɖó",
+            "reroute": "Mì na dín ali yɔyɔ",
+        },
+    }
+    if lang not in phrases:
+        return None
+
+    phrase = phrases[lang].get(key)
+    if not phrase:
+        return None
+    if street and lang == "en" and key in {"left", "right", "straight"}:
+        return f"{phrase} on {street}"
+    return phrase
+
+
+async def _prepare_tts_text(text: str, lang: str) -> dict[str, str]:
+    source_text = _clean_tts_translation(text)
+    if lang == "fr":
+        return {"tts_text": source_text, "provider_status": "not_used"}
+
+    deterministic = _deterministic_navigation_phrase(source_text, lang)
+    if deterministic:
+        return {"tts_text": deterministic, "provider_status": "deterministic"}
+
+    labels = {
+        "fon": "Fon/Fongbe spoken in Benin",
+        "en": "natural English",
+    }
+    target_label = labels.get(lang, "French")
+    prompt = (
+        f"Rewrite or translate the navigation instruction into {target_label}. "
+        "Return ONLY strict JSON: {\"tts_text\": \"...\"}. "
+        "The value must contain only the phrase to speak, no explanations, no source language, "
+        "no parentheses, no 'means', no translation notes."
+    )
+    try:
+        body = await _post_json(
+            "/chat/completions",
+            {
+                "model": settings.AI_DEFAULT_MODEL,
+                "messages": [
+                    {"role": "system", "content": "You prepare short TTS navigation phrases. Reply with JSON only."},
+                    {"role": "user", "content": f"{prompt}\n\nText:\n{source_text[:1000]}"},
+                ],
+                "temperature": 0.0,
+                "max_tokens": 120,
+            },
+            timeout_seconds=max(5.0, float(settings.AI_HTTP_TIMEOUT_SECONDS)),
+        )
+        content = str((((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
+        parsed = json.loads(content)
+        translated = _clean_tts_translation(str(parsed.get("tts_text") or ""))
+        if translated:
+            return {"tts_text": translated, "provider_status": "ok"}
+    except Exception as exc:
+        logger.warning("TTS text preparation failed for lang=%s: %s", lang, exc)
+    return {"tts_text": source_text, "provider_status": "degraded"}
+
+
 def _normalize_extraction(
     extracted: dict,
     *,
@@ -166,8 +299,14 @@ def _normalize_extraction(
     }
 
 
-async def _post_json(path: str, payload: dict, *, timeout_seconds: float | None = None) -> dict:
-    retries = max(0, int(settings.AI_MAX_RETRIES))
+async def _post_json(
+    path: str,
+    payload: dict,
+    *,
+    timeout_seconds: float | None = None,
+    max_retries: int | None = None,
+) -> dict:
+    retries = max(0, int(settings.AI_MAX_RETRIES if max_retries is None else max_retries))
     timeout = timeout_seconds if timeout_seconds is not None else float(settings.AI_HTTP_TIMEOUT_SECONDS)
 
     base_url = settings.AI_API_BASE_URL.rstrip("/")
@@ -379,7 +518,6 @@ async def transcribe_audio_with_meta(audio_url: str, lang: str = "fon") -> dict:
     
     Enhanced v1: Supports data URI audio (base64 → temp URL conversion).
     """
-    start_time = time.monotonic()
     source_url = str(audio_url or "").strip()
     
     if not source_url:
@@ -412,7 +550,7 @@ async def transcribe_audio_with_meta(audio_url: str, lang: str = "fon") -> dict:
             }
 
     payload = {"url": source_url, "lang": lang}
-    timeout = max(10.0, float(settings.AI_HTTP_TIMEOUT_SECONDS) * 2)
+    timeout = max(6.0, min(12.0, float(settings.AI_HTTP_TIMEOUT_SECONDS)))
     candidates = [
         ("/audio/afri-asr/transcribe", "afri-asr"),
         ("/audio/transcribe", "nova-3"),
@@ -421,7 +559,7 @@ async def transcribe_audio_with_meta(audio_url: str, lang: str = "fon") -> dict:
 
     for index, (path, engine) in enumerate(candidates):
         try:
-            body = await _post_json(path, payload, timeout_seconds=timeout)
+            body = await _post_json(path, payload, timeout_seconds=timeout, max_retries=0)
         except Exception:
             continue
         text = _extract_transcript_from_body(body)
@@ -459,7 +597,10 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
     Enhanced v1: Redis cache for audio URLs (7d standard, 1d dynamic).
     """
     start_time = time.monotonic()
-    input_text = str(text or "").strip()
+    lang = _normalize_tts_lang(lang)
+    raw_input_text = str(text or "").strip()
+    prepared = await _prepare_tts_text(raw_input_text, lang)
+    input_text = prepared["tts_text"]
     
     if not input_text:
         return {
@@ -530,6 +671,9 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
                 result = {
                     "audio_url": url.strip(),
                     "lang": lang,
+                    "tts_text": input_text,
+                    "source_text": raw_input_text,
+                    "text_prep_status": prepared["provider_status"],
                     "provider_status": "ok",
                     "fallback_stage": "primary",
                     "engine": "afri-voice-tts",
@@ -552,9 +696,12 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
         encoded = base64.b64encode(audio_bytes).decode("ascii")
         incr_ai_audio_fallback(endpoint="tts", stage="fallback_audio_speech")
         result = {
-            "audio_url": f"data:audio/mp3;base64,{encoded}",
-            "lang": lang,
-            "provider_status": "degraded",
+                "audio_url": f"data:audio/mp3;base64,{encoded}",
+                "lang": lang,
+                "tts_text": input_text,
+                "source_text": raw_input_text,
+                "text_prep_status": prepared["provider_status"],
+                "provider_status": "degraded",
             "fallback_stage": "fallback_audio_speech",
             "engine": "gpt-audio-1.5",
             "audio_kind": "data_uri",
@@ -578,6 +725,9 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
             result = {
                 "audio_url": f"data:audio/mp3;base64,{audio_b64.strip()}",
                 "lang": lang,
+                "tts_text": input_text,
+                "source_text": raw_input_text,
+                "text_prep_status": prepared["provider_status"],
                 "provider_status": "degraded",
                 "fallback_stage": "fallback_audio_chat",
                 "engine": "audio-chat-completions",
@@ -591,6 +741,9 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
     result = {
         "audio_url": _silence_wav_data_uri(),
         "lang": lang,
+        "tts_text": input_text,
+        "source_text": raw_input_text,
+        "text_prep_status": prepared["provider_status"],
         "provider_status": "degraded",
         "fallback_stage": "fallback_local_silence",
         "engine": "local",

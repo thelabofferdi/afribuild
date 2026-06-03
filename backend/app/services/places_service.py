@@ -4,11 +4,10 @@ import base64
 import hashlib
 import html
 import hmac
-import json
 import re
 import unicodedata
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -654,8 +653,8 @@ async def search_places(
     osm_stmt = (
         select(
             OsmFeature,
-            func.ST_Y(OsmFeature.geom).label("lat"),
-            func.ST_X(OsmFeature.geom).label("lng"),
+            func.ST_Y(func.ST_PointOnSurface(OsmFeature.geom)).label("lat"),
+            func.ST_X(func.ST_PointOnSurface(OsmFeature.geom)).label("lng"),
         )
         .where(
             _db_search_text(OsmFeature.name).contains(normalized_query),
@@ -724,8 +723,8 @@ async def get_place_details(db: AsyncSession, *, place_id: str) -> dict[str, Any
         result = await db.execute(
             select(
                 OsmFeature,
-                func.ST_Y(OsmFeature.geom).label("lat"),
-                func.ST_X(OsmFeature.geom).label("lng"),
+                func.ST_Y(func.ST_PointOnSurface(OsmFeature.geom)).label("lat"),
+                func.ST_X(func.ST_PointOnSurface(OsmFeature.geom)).label("lng"),
             ).where(OsmFeature.osm_id == int(raw_id))
         )
         row_tuple = result.first()
@@ -842,10 +841,11 @@ async def list_nearby_places(
         await db.execute(
             select(
                 OsmFeature,
-                func.ST_Y(OsmFeature.geom).label("lat"),
-                func.ST_X(OsmFeature.geom).label("lng"),
+                func.ST_Y(func.ST_PointOnSurface(OsmFeature.geom)).label("lat"),
+                func.ST_X(func.ST_PointOnSurface(OsmFeature.geom)).label("lng"),
             )
             .where(
+                OsmFeature.layer != "road",
                 func.ST_DWithin(
                     func.ST_Transform(OsmFeature.geom, 3857),
                     func.ST_Transform(func.ST_SetSRID(func.ST_MakePoint(lng, lat), 4326), 3857),

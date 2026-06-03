@@ -280,6 +280,7 @@ def test_routing_compute_contract_stable_fields_and_alternative_bounds(client, m
         "score",
         "confidence_score",
         "penalty_reasons",
+        "guidance_steps",
     }
     for index, alternative in enumerate(alternatives, start=1):
         assert required_keys.issubset(alternative.keys())
@@ -287,6 +288,10 @@ def test_routing_compute_contract_stable_fields_and_alternative_bounds(client, m
         assert alternative["provider"]
         assert alternative["geometry"]
         assert isinstance(alternative["penalty_reasons"], list)
+        assert isinstance(alternative["guidance_steps"], list)
+        assert alternative["guidance_steps"]
+        first_step = alternative["guidance_steps"][0]
+        assert {"instruction_text", "speech_text", "maneuver_type", "trigger_distance_m"}.issubset(first_step)
 
 
 def test_routing_compute_fallback_on_provider_error(client, monkeypatch):
@@ -325,6 +330,7 @@ def test_routing_compute_fallback_on_provider_error(client, monkeypatch):
     payload = response.json()["data"]
     assert len(payload["alternatives"]) == 1
     assert payload["alternatives"][0]["provider"] == "fallback"
+    assert payload["alternatives"][0]["guidance_steps"]
 
 
 def test_routing_compute_fallback_on_provider_timeout(client, monkeypatch):

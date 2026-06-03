@@ -15,11 +15,11 @@ import argparse
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import Optional
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.session import engine, AsyncSessionLocal
 from app.models.osm import OsmFeature
@@ -353,7 +353,7 @@ def get_category(tags: dict, layer: str) -> tuple[str, str]:
 
 def _way_to_linestring(geometry: list[dict]) -> str:
     """Convertit une way OSM en LINESTRING PostGIS."""
-    coords = " ".join(f"{p['lon']} {p['lat']}" for p in geometry)
+    coords = ", ".join(f"{p['lon']} {p['lat']}" for p in geometry)
     return f"SRID=4326;LINESTRING({coords})"
 
 
@@ -377,7 +377,8 @@ async def fetch_layer(layer: str, query: str) -> list[OsmFeature]:
     """
     logger.info(f"Fetching layer: {layer}")
     
-    async with httpx.AsyncClient(timeout=180) as client:
+    headers = {"User-Agent": "AfiBuild/1.0 local-osm-import"}
+    async with httpx.AsyncClient(timeout=180, headers=headers) as client:
         try:
             resp = await client.post(OVERPASS_URL, data={"data": query})
             resp.raise_for_status()
@@ -498,10 +499,11 @@ async def create_tables_and_indexes():
             ON osm_features USING gin (name gin_trgm_ops)
         """))
         
-        # Index sur tags JSONB (catégories)
+        # Index sur catégorie primaire. Btree is enough for scalar lookups and
+        # avoids operator-class issues if a stale local table was created as JSON.
         await conn.execute(text("""
             CREATE INDEX IF NOT EXISTS idx_osm_features_category 
-            ON osm_features USING gin ((tags->'_category_primary'))
+            ON osm_features USING btree ((tags->>'_category_primary'))
         """))
         
         logger.info("Tables and indexes created/verified")
@@ -550,25 +552,26 @@ async def run_import(zone: str = DEFAULT_ZONE, layers: Optional[list[str]] = Non
                     existing = await db.execute(
                         text("""
                             SELECT id FROM osm_features 
-                            WHERE osm_id = :oid AND osm_type = :otype
+                            WHERE osm_id = :oid
                         """),
-                        {"oid": feat.osm_id, "otype": feat.osm_type},
+                        {"oid": feat.osm_id},
                     )
                     
                     existing_id = existing.scalar_one_or_none()
                     
                     if existing_id:
                         # Update
-                        await db.execute(
-                            text("""
+                        update_stmt = text("""
                                 UPDATE osm_features SET
                                     name = :name,
                                     tags = :tags,
-                                    geom = :geom,
+                                    geom = ST_GeomFromEWKT(:geom),
                                     layer = :layer,
                                     updated_at = NOW()
                                 WHERE id = :id
-                            """),
+                            """).bindparams(bindparam("tags", type_=JSONB))
+                        await db.execute(
+                            update_stmt,
                             {
                                 "id": existing_id,
                                 "name": feat.name,
@@ -597,7 +600,7 @@ async def run_import(zone: str = DEFAULT_ZONE, layers: Optional[list[str]] = Non
                 logger.error(f"Error processing layer {layer}: {e}")
                 await db.rollback()
     
-    logger.info(f"=== Import terminé ===")
+    logger.info("=== Import terminé ===")
     logger.info(f"Total: {total_imported} imported, {total_updated} updated")
     logger.info("Attribution: © OpenStreetMap contributors (ODbL)")
 

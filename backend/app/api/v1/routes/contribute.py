@@ -147,6 +147,10 @@ async def _create_voice(
         provider_status = "degraded"
         missing_fields.add("transcript")
 
+    if not transcript.strip():
+        provider_status = "degraded"
+        missing_fields.add("transcript")
+
     extracted: dict = {}
     if transcript:
         try:

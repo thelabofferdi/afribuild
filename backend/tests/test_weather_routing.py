@@ -94,3 +94,21 @@ def test_weather_route_endpoint(client):
     assert "worst_penalty_factor" in summary
     assert "comfort_score" in summary
     assert "recommendation" in summary
+
+
+def test_weather_route_endpoint_accepts_mobile_points_payload(client):
+    resp = client.post(
+        "/v1/weather/route",
+        json={
+            "points": [
+                {"lat": 6.37, "lng": 2.43},
+                {"lat": 6.41, "lng": 2.45},
+                {"lat": 6.50, "lng": 2.60},
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["origin"]["weather"]["lat"] == 6.37
+    assert data["destination"]["weather"]["lat"] == 6.50
+    assert "route_summary" in data

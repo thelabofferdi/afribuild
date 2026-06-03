@@ -197,6 +197,37 @@ def test_contribute_unified_voice_degrades_on_provider_failure(client, monkeypat
     assert "transcript" in payload["suggested"]["missing_fields"]
 
 
+def test_contribute_unified_voice_degrades_on_empty_transcript(client, monkeypatch):
+    register_user(client, email="contribute-empty-voice@example.com", password="Password123")
+    tokens = login_user(client, email="contribute-empty-voice@example.com", password="Password123")
+
+    async def empty_transcribe(audio_url: str, lang: str) -> str:
+        assert audio_url == "s3://bucket/empty-audio.ogg"
+        assert lang == "fr"
+        return ""
+
+    monkeypatch.setattr(contribute_routes, "transcribe_audio", empty_transcribe)
+
+    response = client.post(
+        "/v1/contribute",
+        headers=auth_headers(tokens["access_token"]),
+        json={
+            "kind": "voice",
+            "audio_url": "s3://bucket/empty-audio.ogg",
+            "lang": "fr",
+            "category_hint": "incident",
+            "lat": 6.37,
+            "lng": 2.43,
+        },
+    )
+    assert response.status_code == 201, response.text
+    payload = response.json()["data"]
+    assert payload["mode"] == "voice"
+    assert payload["provider_status"] == "degraded"
+    assert "transcript" in payload["suggested"]["missing_fields"]
+    assert payload["contribution"]["body"] == "Transcription indisponible. Validation utilisateur requise."
+
+
 def test_predict_traffic_returns_baseline_prediction(client, monkeypatch):
     async def fake_compute_routing(db, payload):
         _ = db

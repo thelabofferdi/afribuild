@@ -1,8 +1,11 @@
 import uuid
+
 import boto3
 from botocore.config import Config
-from fastapi import APIRouter, Depends
+from botocore.exceptions import ClientError
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
+
 from app.core.config import settings
 from app.core.deps import get_current_user
 from app.core.responses import ApiResponse
@@ -39,8 +42,40 @@ def _s3_client():
     )
 
 
+def _public_s3_endpoint(request: Request) -> str:
+    configured = str(settings.S3_PUBLIC_ENDPOINT_URL or "").strip().rstrip("/")
+    if configured:
+        return configured
+
+    host = request.url.hostname or "localhost"
+    scheme = request.url.scheme or "http"
+    return f"{scheme}://{host}:9000"
+
+
+def _public_s3_client(request: Request):
+    return boto3.client(
+        "s3",
+        endpoint_url=_public_s3_endpoint(request),
+        aws_access_key_id=settings.S3_ACCESS_KEY,
+        aws_secret_access_key=settings.S3_SECRET_KEY,
+        config=Config(signature_version="s3v4"),
+    )
+
+
+def _ensure_bucket_exists(client) -> None:
+    try:
+        client.head_bucket(Bucket=settings.S3_BUCKET)
+    except ClientError as exc:
+        status = int(exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0)
+        code = str(exc.response.get("Error", {}).get("Code") or "")
+        if status not in {404, 400} and code not in {"404", "NoSuchBucket", "NotFound"}:
+            raise
+        client.create_bucket(Bucket=settings.S3_BUCKET)
+
+
 @router.post("/presigned-url", response_model=ApiResponse[PresignedUrlOut])
 async def get_presigned_url(
+    request: Request,
     body: PresignedUrlRequest,
     user: User = Depends(get_current_user),
 ):
@@ -53,7 +88,10 @@ async def get_presigned_url(
     ext = body.filename.rsplit(".", 1)[-1] if "." in body.filename else "bin"
     key = f"contributions/{user.id}/{uuid.uuid4()}.{ext}"
 
-    client = _s3_client()
+    internal_client = _s3_client()
+    _ensure_bucket_exists(internal_client)
+
+    client = _public_s3_client(request)
     upload_url = client.generate_presigned_url(
         "put_object",
         Params={

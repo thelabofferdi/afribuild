@@ -52,6 +52,7 @@ async def navigation_live_ws(
     await websocket.accept()
     try:
         while True:
+            payload: dict
             try:
                 async with AsyncSessionLocal() as db:
                     payload = await get_live_navigation_delta(
@@ -60,15 +61,19 @@ async def navigation_live_ws(
                         session_id=session_id,
                         lookahead=lookahead,
                     )
-                await websocket.send_json(payload)
+            except WebSocketDisconnect:
+                break
             except Exception:
-                await websocket.send_json(
-                    {
-                        "type": "navigation_context",
-                        "session_id": str(session_id),
-                        "error": "live_context_unavailable",
-                    }
-                )
+                payload = {
+                    "type": "navigation_context",
+                    "session_id": str(session_id),
+                    "error": "live_context_unavailable",
+                }
+
+            try:
+                await websocket.send_json(payload)
+            except (RuntimeError, WebSocketDisconnect):
+                break
             await asyncio.sleep(float(settings.SPATIAL_CONTEXT_LIVE_WS_POLL_SECONDS))
     except WebSocketDisconnect:
         return

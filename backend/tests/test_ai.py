@@ -1,4 +1,7 @@
 import app.api.v1.routes.ai as ai_routes
+import pytest
+
+from app.services.ai_pipeline import _normalize_tts_lang, _prepare_tts_text
 from tests.utils import auth_headers, login_user, register_user
 
 
@@ -32,6 +35,54 @@ def test_ai_tts_uses_mocked_provider(client, monkeypatch):
     assert payload["provider_status"] == "ok"
     assert payload["fallback_stage"] == "primary"
     assert payload["engine"] == "afri-voice-tts"
+
+
+def test_ai_tts_accepts_legacy_language_field(client, monkeypatch):
+    register_user(client, email="ai-language-user@example.com", password="Password123")
+    tokens = login_user(client, email="ai-language-user@example.com", password="Password123")
+
+    async def fake_synthesize_speech_with_meta(text: str, lang: str) -> dict:
+        assert text == "Turn left"
+        assert lang == "en"
+        return {
+            "audio_url": "https://example.test/en.mp3",
+            "lang": lang,
+            "provider_status": "ok",
+            "fallback_stage": "primary",
+            "engine": "mock-tts",
+            "audio_kind": "remote_url",
+        }
+
+    monkeypatch.setattr(ai_routes, "synthesize_speech_with_meta", fake_synthesize_speech_with_meta)
+
+    response = client.post(
+        "/v1/ai/tts",
+        headers=auth_headers(tokens["access_token"]),
+        json={"text": "Turn left", "language": "en"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["lang"] == "en"
+
+
+def test_tts_lang_normalization():
+    assert _normalize_tts_lang("fr") == "fr"
+    assert _normalize_tts_lang("fr-FR") == "fr"
+    assert _normalize_tts_lang("en-US") == "en"
+    assert _normalize_tts_lang("fongbe") == "fon"
+    assert _normalize_tts_lang(None) == "fon"
+
+
+@pytest.mark.asyncio
+async def test_tts_text_preparation_is_single_language_for_core_navigation_phrases():
+    french = await _prepare_tts_text("Tournez a gauche sur Avenue Steinmetz", "fr")
+    english = await _prepare_tts_text("Tournez a gauche sur Avenue Steinmetz", "en")
+    fon = await _prepare_tts_text("turn left signifie tourner a gauche", "fon")
+
+    assert french["tts_text"] == "Tournez a gauche sur Avenue Steinmetz"
+    assert english["tts_text"] == "Turn left on Avenue Steinmetz"
+    assert fon["tts_text"] == "Trɔ́ si agbámɛ́ɔtɔ́"
+    assert "signifie" not in fon["tts_text"].lower()
+    assert "means" not in english["tts_text"].lower()
 
 
 def test_ai_asr_uses_mocked_provider(client, monkeypatch):

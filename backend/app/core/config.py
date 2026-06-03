@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     MAX_REQUEST_BODY_BYTES: int = 10 * 1024 * 1024  # 10MB
 
     S3_ENDPOINT_URL: str = "http://localhost:9000"
+    S3_PUBLIC_ENDPOINT_URL: str = ""
     S3_BUCKET: str = "afribuild-media"
     S3_ACCESS_KEY: str = "minioadmin"
     S3_SECRET_KEY: str = "minioadmin"

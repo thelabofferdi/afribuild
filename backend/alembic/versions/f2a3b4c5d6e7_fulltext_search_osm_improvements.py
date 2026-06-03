@@ -22,21 +22,27 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Skip pg_trgm and unaccent extensions for now - not available in PostgreSQL 15 Alpine
-    # TODO: Enable when using PostGIS-enabled PostgreSQL image
+    # Extension pg_trgm pour recherche fuzzy (tolérance fautes d'orthographe)
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+
+    # Extension unaccent pour recherche sans accents
+    op.execute("CREATE EXTENSION IF NOT EXISTS unaccent")
     
     # ============================================================
     # INDEX OSM_FEATURES
     # ============================================================
     
-    # Index unique sur osm_id + osm_type (remplace l'ancien index sur osm_id seul)
-    op.execute("DROP INDEX IF EXISTS ix_osm_features_osm_id")
+    # Index conservé sur osm_id pour compatibilité avec les upserts existants.
     op.execute("""
-        CREATE UNIQUE INDEX IF NOT EXISTS ix_osm_features_osm_id_type 
-        ON osm_features (osm_id, osm_type)
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_osm_features_osm_id
+        ON osm_features (osm_id)
     """)
     
-    # Skip trigram index on name (requires pg_trgm)
+    # Index trigram sur name pour recherche fuzzy
+    op.execute("""
+        CREATE INDEX IF NOT EXISTS idx_osm_features_name_trgm
+        ON osm_features USING gin (name gin_trgm_ops)
+    """)
     
     # Index sur catégorie primaire (JSONB)
     op.execute("""
@@ -56,6 +62,61 @@ def upgrade() -> None:
         ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()
     """)
     
+    # ============================================================
+    # INDEX CONTRIBUTIONS (full-text search)
+    # ============================================================
+
+    # Ajouter colonne search_vector si elle n'existe pas
+    op.execute("""
+        ALTER TABLE contributions
+        ADD COLUMN IF NOT EXISTS search_vector tsvector
+    """)
+
+    # Index GIN sur search_vector
+    op.execute("""
+        CREATE INDEX IF NOT EXISTS idx_contributions_search_vector
+        ON contributions USING gin (search_vector)
+    """)
+
+    # Index trigram sur title pour autocompletion
+    op.execute("""
+        CREATE INDEX IF NOT EXISTS idx_contributions_title_trgm
+        ON contributions USING gin (title gin_trgm_ops)
+    """)
+
+    # Fonction pour mettre à jour search_vector
+    op.execute("""
+        CREATE OR REPLACE FUNCTION update_contribution_search_vector()
+        RETURNS trigger AS $$
+        BEGIN
+            NEW.search_vector :=
+                setweight(to_tsvector('french', COALESCE(NEW.title, '')), 'A') ||
+                setweight(to_tsvector('french', COALESCE(NEW.body, '')), 'B') ||
+                setweight(to_tsvector('french', COALESCE(NEW.category, '')), 'C');
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql
+    """)
+
+    # Trigger pour mise à jour automatique
+    op.execute("DROP TRIGGER IF EXISTS trig_contribution_search_update ON contributions")
+    op.execute("""
+        CREATE TRIGGER trig_contribution_search_update
+            BEFORE INSERT OR UPDATE OF title, body, category
+            ON contributions
+            FOR EACH ROW
+            EXECUTE FUNCTION update_contribution_search_vector()
+    """)
+
+    # Mettre à jour les search_vector existants
+    op.execute("""
+        UPDATE contributions SET search_vector =
+            setweight(to_tsvector('french', COALESCE(title, '')), 'A') ||
+            setweight(to_tsvector('french', COALESCE(body, '')), 'B') ||
+            setweight(to_tsvector('french', COALESCE(category, '')), 'C')
+        WHERE search_vector IS NULL
+    """)
+
     # ============================================================
     # TABLE PLACES_SEARCH_STATS (tracking popularité)
     # ============================================================

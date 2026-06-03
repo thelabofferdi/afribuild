@@ -21,6 +21,26 @@ class RoutingComputeRequest(BaseModel):
     options: RoutingOptions = Field(default_factory=RoutingOptions)
 
 
+class RouteGuidancePoint(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class RouteGuidanceStep(BaseModel):
+    index: int = Field(ge=0)
+    step_index: int = Field(ge=0)
+    maneuver_type: str
+    distance_m: float = Field(ge=0.0)
+    duration_s: float = Field(ge=0.0)
+    street_name: str | None = None
+    geometry_index_start: int = Field(ge=0)
+    geometry_index_end: int = Field(ge=0)
+    trigger_distance_m: float = Field(ge=0.0)
+    instruction_text: str
+    speech_text: str
+    maneuver_point: RouteGuidancePoint | None = None
+
+
 class RouteAlternative(BaseModel):
     rank: int
     provider: str
@@ -30,6 +50,7 @@ class RouteAlternative(BaseModel):
     score: float
     confidence_score: float
     penalty_reasons: list[str]
+    guidance_steps: list[RouteGuidanceStep] = Field(default_factory=list)
 
 
 class RoutingComputeOut(BaseModel):

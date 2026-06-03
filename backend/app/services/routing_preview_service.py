@@ -246,10 +246,11 @@ async def _fetch_corridor_places(
     stmt = (
         select(
             OsmFeature,
-            func.ST_Y(OsmFeature.geom).label("lat"),
-            func.ST_X(OsmFeature.geom).label("lng"),
+            func.ST_Y(func.ST_PointOnSurface(OsmFeature.geom)).label("lat"),
+            func.ST_X(func.ST_PointOnSurface(OsmFeature.geom)).label("lng"),
         )
         .where(
+            OsmFeature.layer != "road",
             func.ST_DWithin(
                 func.ST_Transform(OsmFeature.geom, 3857),
                 func.ST_Transform(func.ST_GeomFromText(wkt, 4326), 3857),

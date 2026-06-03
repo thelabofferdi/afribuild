@@ -138,7 +138,8 @@ async def get_enrichment(
 
 class TtsRequest(BaseModel):
     text: str
-    lang: str = "fon"  # Fon par défaut — voir https://build.lewisnote.com/documentation/afri-voice-tts
+    lang: str | None = None
+    language: str | None = None
 
 
 class AsrRequest(BaseModel):
@@ -204,7 +205,7 @@ async def text_to_speech(
     user: User = Depends(get_current_user),
 ):
     """Synthese vocale avec fallback multi-provider et metadata de qualite."""
-    payload = await synthesize_speech_with_meta(body.text, body.lang)
+    payload = await synthesize_speech_with_meta(body.text, body.lang or body.language or "fon")
     return ApiResponse(data=payload)
 
 
