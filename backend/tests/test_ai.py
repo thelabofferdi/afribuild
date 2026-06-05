@@ -1,7 +1,8 @@
 import app.api.v1.routes.ai as ai_routes
 import pytest
 
-from app.services.ai_pipeline import _normalize_tts_lang, _prepare_tts_text
+from app.services import ai_pipeline
+from app.services.ai_pipeline import _normalize_tts_lang, _prepare_tts_text, synthesize_speech_with_meta
 from tests.utils import auth_headers, login_user, register_user
 
 
@@ -83,6 +84,29 @@ async def test_tts_text_preparation_is_single_language_for_core_navigation_phras
     assert fon["tts_text"] == "Trɔ́ si agbámɛ́ɔtɔ́"
     assert "signifie" not in fon["tts_text"].lower()
     assert "means" not in english["tts_text"].lower()
+
+
+@pytest.mark.asyncio
+async def test_tts_afri_voice_uses_language_and_audio_url(monkeypatch):
+    calls = []
+
+    async def fake_post_json(path: str, payload: dict, **kwargs) -> dict:
+        _ = kwargs
+        calls.append((path, payload))
+        assert path == "/audio/afri-voice/tts"
+        assert payload["language"] == "fon"
+        return {"audio_url": "https://example.test/fon.mp3"}
+
+    monkeypatch.setattr(ai_pipeline, "_post_json", fake_post_json)
+    monkeypatch.setattr(ai_pipeline, "observe_tts_synthesis_latency", lambda **kwargs: None)
+
+    result = await synthesize_speech_with_meta("Continuez tout droit", "fon")
+
+    assert calls
+    assert result["audio_url"] == "https://example.test/fon.mp3"
+    assert result["provider_status"] == "ok"
+    assert result["fallback_stage"] == "primary"
+    assert result["engine"] == "afri-voice-tts"
 
 
 def test_ai_asr_uses_mocked_provider(client, monkeypatch):

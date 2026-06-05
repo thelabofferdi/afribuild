@@ -417,6 +417,22 @@ def _silence_wav_data_uri(duration_ms: int = 900, sample_rate: int = 16000) -> s
     return f"data:audio/wav;base64,{encoded}"
 
 
+def _extract_tts_audio_url(body: dict) -> str | None:
+    """Extract a provider TTS URL across known Lewisnote response shapes."""
+    candidates = [
+        body.get("audio_url"),
+        body.get("url"),
+    ]
+    data = body.get("data")
+    if isinstance(data, dict):
+        candidates.extend([data.get("audio_url"), data.get("url")])
+
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
 async def _call_llm(text: str, task: AiTask) -> dict:
     payload = {
         "model": settings.AI_DEFAULT_MODEL,
@@ -663,13 +679,13 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
         try:
             body = await _post_json(
                 "/audio/afri-voice/tts",
-                {"text": input_text, "lang": lang},
+                {"text": input_text, "language": lang, "lang": lang},
                 timeout_seconds=timeout,
             )
-            url = body.get("url")
-            if isinstance(url, str) and url.strip():
+            url = _extract_tts_audio_url(body)
+            if url:
                 result = {
-                    "audio_url": url.strip(),
+                    "audio_url": url,
                     "lang": lang,
                     "tts_text": input_text,
                     "source_text": raw_input_text,
@@ -680,7 +696,8 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
                     "audio_kind": "remote_url",
                 }
                 return await _cache_and_return(result)
-        except Exception:
+        except Exception as exc:
+            logger.warning("TTS afri-voice provider failed: %s", exc)
             incr_ai_audio_fallback(endpoint="tts", stage="afri_voice_failed")
 
     try:
@@ -707,7 +724,8 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
             "audio_kind": "data_uri",
         }
         return await _cache_and_return(result)
-    except Exception:
+    except Exception as exc:
+        logger.warning("TTS audio/speech fallback failed: %s", exc)
         incr_ai_audio_fallback(endpoint="tts", stage="audio_speech_failed")
 
     try:
@@ -734,7 +752,8 @@ async def synthesize_speech_with_meta(text: str, lang: str = "fon") -> dict:
                 "audio_kind": "data_uri",
             }
             return await _cache_and_return(result)
-    except Exception:
+    except Exception as exc:
+        logger.warning("TTS audio/chat fallback failed: %s", exc)
         incr_ai_audio_fallback(endpoint="tts", stage="audio_chat_failed")
 
     incr_ai_audio_fallback(endpoint="tts", stage="fallback_local_silence")
