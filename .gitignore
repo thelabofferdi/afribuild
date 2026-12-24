@@ -28,3 +28,6 @@ trash/
 
 # OS
 .DS_Store
+
+# Local agent settings
+.claude/
